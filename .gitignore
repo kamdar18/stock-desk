@@ -1,0 +1,13 @@
+cache/
+logs/
+reports/
+venv/
+__pycache__/
+*.pkl
+paper_g2.csv
+my_trades.json
+my_watchlist.txt
+dhan_scrip_master.csv
+scan_*.csv
+backtest_*.csv
+.env

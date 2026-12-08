@@ -1,0 +1,16 @@
+#!/bin/bash
+# Roj 3:45 PM (cron) ke website na button thi: G2 scan + paper hisaab
+cd "$(dirname "$0")"
+mkdir -p logs
+ENV=/etc/stockdesk/env
+export DHAN_CLIENT_ID="$(grep '^DHAN_CLIENT_ID=' $ENV | cut -d= -f2-)"
+export DHAN_ACCESS_TOKEN="$(grep '^DHAN_ACCESS_TOKEN=' $ENV | cut -d= -f2-)"
+export PYTHONIOENCODING=utf-8
+{
+  echo ""
+  echo "==================== $(date '+%Y-%m-%d %H:%M') ===================="
+  ./venv/bin/python dhan_screener.py scan
+  ./venv/bin/python dhan_screener.py paper
+} >> logs/daily.log 2>&1
+# log nano rakhvo
+tail -n 5000 logs/daily.log > logs/.tmp && mv logs/.tmp logs/daily.log
