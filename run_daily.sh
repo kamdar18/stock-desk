@@ -2,6 +2,8 @@
 # Roj 3:45 PM (cron) ke website na button thi: G2 scan + paper hisaab
 cd "$(dirname "$0")"
 mkdir -p logs
+touch logs/.running
+trap 'rm -f logs/.running' EXIT
 ENV=/etc/stockdesk/env
 export DHAN_CLIENT_ID="$(grep '^DHAN_CLIENT_ID=' $ENV | cut -d= -f2-)"
 export DHAN_ACCESS_TOKEN="$(grep '^DHAN_ACCESS_TOKEN=' $ENV | cut -d= -f2-)"

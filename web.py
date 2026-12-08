@@ -1,5 +1,6 @@
-"""StockDesk website — G2 scan + paper trades. Password thi surakshit (HTTP Basic login)."""
+"""StockDesk website — G2 reversal scan + paper trades, behind HTTP Basic login."""
 import json
+import re
 import subprocess
 import threading
 import time
@@ -13,10 +14,12 @@ from werkzeug.security import check_password_hash
 APP_DIR = Path(__file__).resolve().parent
 ENV_FILE = Path("/etc/stockdesk/env")
 LOG = APP_DIR / "logs" / "daily.log"
+RUN_FLAG = APP_DIR / "logs" / ".running"
 app = Flask(__name__)
 _run_lock = threading.Lock()
 
 
+# ---------------- helpers ----------------
 def read_env():
     out = {}
     if ENV_FILE.exists():
@@ -38,11 +41,13 @@ def login():
     a = request.authorization
     if not a or a.username != e.get("WEB_USER") or not check_password_hash(e.get("WEB_PASS_HASH", ""), a.password or ""):
         time.sleep(1)
-        return Response("Login joie", 401, {"WWW-Authenticate": 'Basic realm="StockDesk"'})
+        return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="StockDesk"'})
 
 
 def running():
-    return _run_lock.locked()
+    if _run_lock.locked():
+        return True
+    return RUN_FLAG.exists() and time.time() - RUN_FLAG.stat().st_mtime < 1500
 
 
 def _bg_run():
@@ -50,94 +55,264 @@ def _bg_run():
         subprocess.run(["/bin/bash", str(APP_DIR / "run_daily.sh")], cwd=APP_DIR)
 
 
+def en_mood(m):
+    m = (m or "").upper()
+    if m.startswith("BULL"):
+        return "Bullish", "pos"
+    if m.startswith("SAVDHAN"):
+        return "Caution", "warn"
+    return "Bearish", "neg"
+
+
+def en_why(w):
+    w = w or ""
+    rules = [
+        (r"^chart signal.*", "Signal confirmed · strong fundamentals · clean news"),
+        (r"^signal ni najik.*", "Near trigger — set a price alert"),
+        (r"^market nabdu.*", "Signal, but market is weak — wait"),
+        (r"^company score (\S+).*", r"Fundamental score \1 (needs 70+)"),
+        (r"^nuksan ma.*", "Loss-making company"),
+        (r"^kharab news: (.*)", r"Red-flag news: \1"),
+        (r"^company na aankda nabla.*", "Weak fundamentals"),
+        (r"^news ma vadhu nakaratmak.*", "Mostly negative news"),
+        (r"^breakout ni rah juo.*", "Waiting for breakout"),
+        (r"^chart \+ company \+ news OK.*", "Breakout · fundamentals · news OK"),
+    ]
+    for pat, rep in rules:
+        if re.match(pat, w):
+            return re.sub(pat, rep, w)
+    return w
+
+
+def en_fnote(f):
+    f = f or ""
+    for a, b in [("vechan", "Sales"), ("nafo", "Profit"), ("devu/equity", "D/E"), ("NUKSAN MA", "LOSS-MAKING"),
+                 ("puro data nathi", "insufficient data"), ("data na malyo", "data unavailable")]:
+        f = f.replace(a, b)
+    return f
+
+
+def load_report():
+    f = APP_DIR / "reports" / "latest.json"
+    if not f.exists():
+        return None
+    rep = json.loads(f.read_text(encoding="utf-8"))
+    rep["mood_en"], rep["mood_cls"] = en_mood(rep["market"]["mood"])
+    for h in rep.get("g2", []):
+        h["why_en"] = en_why(h.get("Why"))
+        h["fnote_en"] = en_fnote(h.get("FNote"))
+    for b in rep.get("breakout", []):
+        b["why_en"] = en_why(b.get("Why"))
+    secs = rep.get("sectors", [])
+    rep["sec_max"] = max([abs(v) for _, v, _ in secs] or [1]) or 1
+    return rep
+
+
 def paper_table():
     f = APP_DIR / "paper_g2.csv"
     if not f.exists():
         return [], None
     df = pd.read_csv(f, dtype=str).fillna("")
-    rows = df.to_dict("records")
     num = pd.to_numeric(df["PnL"], errors="coerce").fillna(0)
     closed = df["Status"] != "OPEN"
     w, l = num[closed & (num > 0)].sum(), abs(num[closed & (num <= 0)].sum())
+    rows = df.to_dict("records")
+    for r, p in zip(rows, num):
+        r["pnl"] = float(p)
+        try:
+            r["days_pct"] = min(100, int(float(r.get("Days") or 0) / 40 * 100))
+        except ValueError:
+            r["days_pct"] = 0
+    rows.sort(key=lambda r: (r["Status"] != "OPEN", r["Date"]), reverse=False)
     summ = {"closed": int(closed.sum()), "open": int((~closed).sum()),
             "win": round(float((num[closed] > 0).mean() * 100)) if closed.any() else None,
-            "pf": round(w / l, 2) if l else None, "realised": int(num[closed].sum()), "open_pnl": int(num[~closed].sum())}
+            "pf": round(w / l, 2) if l else None, "realised": float(num[closed].sum()), "open_pnl": float(num[~closed].sum())}
     return rows, summ
 
 
-PAGE = """<!doctype html><html lang="gu"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>StockDesk G2</title>
-<style>
-:root{--bg:#fff;--ink:#111;--mut:#666;--line:#e5e5e5;--card:#f7f7f7;--up:#0a7a3d;--dn:#c1121f;--acc:#ff4a1c}
-@media(prefers-color-scheme:dark){:root{--bg:#121212;--ink:#eee;--mut:#aaa;--line:#2c2c2c;--card:#1b1b1b;--up:#4fd18b;--dn:#ff7a7a}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,Segoe UI,sans-serif}
-.w{max-width:1100px;margin:0 auto;padding:16px}h1{font-size:26px;margin:0}h2{font-size:20px;margin:28px 0 8px}
-.mut{color:var(--mut)}.up{color:var(--up)}.dn{color:var(--dn)}
-.top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;border-bottom:3px solid var(--acc);padding-bottom:12px}
-.btn{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:15px;cursor:pointer;text-decoration:none}
-.btn.g{background:var(--card);color:var(--ink);border:1px solid var(--line)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}.tile b{display:block;font-size:22px}
-.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{color:var(--mut);font-weight:600}
-.pill{font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;border:1.5px solid currentColor}
-.warn{background:#fff3cd;color:#5c4400;padding:10px 12px;border-radius:8px}
-.small{font-size:12px}
-</style></head><body><div class="w">
-<div class="top"><div><h1>StockDesk · Rit G2</h1>
-<div class="mut small">{% if rep %}Scan: {{ rep.time }} · bajar no data: {{ rep.data_date }}{% else %}Haju scan nathi thayo{% endif %}</div></div>
-<div style="display:flex;gap:8px;flex-wrap:wrap">
-<form method="post" action="/run">{% if busy %}<button class="btn g" disabled>Scan chale che… (5-8 min)</button>{% else %}<button class="btn">Scan hamna chalavo</button>{% endif %}</form>
-<a class="btn g" href="/log">Log</a><a class="btn g" href="/token">Dhan token</a></div></div>
-{% if busy %}<p class="warn">Scan chale che. 5-8 minute pachhi page refresh karo.</p>{% endif %}
-<p class="mut small">Server roj Somvar-Shukravar 3:45 PM e aapoaap scan + paper hisaab kare che. Aa salah nathi; SL vagar trade nahi.</p>
+def inr(x):
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return x
+    s = f"{abs(x):,.2f}".rstrip("0").rstrip(".")
+    return ("-" if x < 0 else "") + "₹" + s
+
+
+app.jinja_env.filters["inr"] = inr
+
+
+# ---------------- page ----------------
+BASE_CSS = """
+:root{--bg:#0a0f1c;--panel:#111827;--panel2:#0f1626;--line:#1f2a3d;--ink:#e7ecf5;--mut:#8a96ad;--dim:#5d6a83;
+--pos:#22c55e;--neg:#f43f5e;--warn:#f59e0b;--acc:#6366f1;--acc2:#22d3ee}
+*{box-sizing:border-box}html{color-scheme:dark}
+body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#1b2450 0%,transparent 60%),var(--bg);color:var(--ink);
+font:14.5px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif;font-feature-settings:"tnum" 1,"cv11" 1}
+a{color:inherit}.wrap{max-width:1200px;margin:0 auto;padding:0 20px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}.mut{color:var(--mut)}.dim{color:var(--dim)}
+.pos{color:var(--pos)}.neg{color:var(--neg)}.warn{color:var(--warn)}
+.btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);
+padding:9px 14px;border-radius:10px;font:600 13.5px Inter,sans-serif;cursor:pointer;text-decoration:none;min-height:40px}
+.btn:hover{border-color:#334155}.btn.primary{background:linear-gradient(135deg,var(--acc),#8b5cf6);border:0}
+.btn:disabled{opacity:.7;cursor:default}
+"""
+
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>StockDesk · G2 Screener</title>
+{% if busy %}<meta http-equiv="refresh" content="30">{% endif %}
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>{{ css|safe }}
+header{position:sticky;top:0;z-index:5;background:rgba(10,15,28,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0}
+.brand{display:flex;align-items:center;gap:12px}.logo{width:36px;height:36px;border-radius:10px;
+background:linear-gradient(135deg,var(--acc),var(--acc2));display:grid;place-items:center;font-weight:800}
+.brand b{font-size:17px;letter-spacing:-.01em}.brand small{display:block;color:var(--mut);font-size:12px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.stamp{font-size:12px;color:var(--mut);text-align:right;margin-right:6px}
+.spin{width:14px;height:14px;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:s 1s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+main{padding:24px 0 60px}
+.notice{display:flex;gap:12px;align-items:center;background:#f59e0b14;border:1px solid #f59e0b55;color:#fcd38a;padding:12px 16px;border-radius:12px;margin-bottom:18px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.kpi .l{font-size:12px;color:var(--mut);font-weight:500}.kpi .v{font-size:26px;font-weight:800;letter-spacing:-.02em;margin-top:4px}
+.kpi .s{font-size:12px;color:var(--dim);margin-top:2px}
+.regime{background:linear-gradient(160deg,#111a33,var(--panel));}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.chip{font-size:11.5px;padding:3px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.chip.ok{color:var(--pos);border-color:#22c55e55;background:#22c55e10}.chip.no{color:var(--neg);border-color:#f43f5e55;background:#f43f5e10}
+section{margin-top:30px}
+h2{font-size:18px;margin:0;letter-spacing:-.01em}.sh{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.sh p{margin:0;color:var(--mut);font-size:13px}
+.count{font-size:12px;color:var(--mut);background:var(--panel);border:1px solid var(--line);padding:2px 8px;border-radius:99px;margin-left:8px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;position:relative;overflow:hidden}
+.card.buy{border-color:#22c55e66;box-shadow:0 0 0 1px #22c55e22,0 10px 30px -15px #22c55e55}
+.card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.sym{font-size:20px;font-weight:800;letter-spacing:-.02em}.sec{font-size:12px;color:var(--mut)}
+.badge{font-size:11px;font-weight:700;letter-spacing:.02em;padding:4px 9px;border-radius:99px}
+.badge.buy{background:#22c55e22;color:var(--pos)}.badge.watch{background:#6366f122;color:#a5b4fc}.badge.avoid{background:#f43f5e1f;color:var(--neg)}
+.lvl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}
+.lvl div{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.lvl span{display:block;font-size:11px;color:var(--mut)}.lvl b{font-size:15px}
+.meta{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--mut)}.meta b{color:var(--ink);font-weight:600}
+.why{margin-top:10px;font-size:13px}
+.heads{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;font-size:12px;color:var(--dim)}
+.tbl{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{position:sticky;top:0;background:var(--panel);text-align:left;font-size:11.5px;font-weight:600;color:var(--mut);padding:11px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:11px 14px;border-bottom:1px solid #182236;white-space:nowrap}tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#ffffff05}
+td.r,th.r{text-align:right}
+.pill{font-size:11px;font-weight:700;padding:3px 8px;border-radius:99px;background:#ffffff0d;color:var(--mut)}
+.pill.TARGET{background:#22c55e22;color:var(--pos)}.pill.SL{background:#f43f5e22;color:var(--neg)}.pill.TIME{background:#f59e0b22;color:var(--warn)}.pill.OPEN{background:#6366f122;color:#a5b4fc}
+.prog{height:6px;background:#1e293b;border-radius:9px;width:90px;overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}
+.prog i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2))}
+.bars{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:10px 16px}
+.brow{display:grid;grid-template-columns:minmax(0,230px) 1fr 64px;gap:12px;align-items:center;padding:6px 0;font-size:13px}
+.track{position:relative;height:10px;background:#0b1222;border-radius:9px}
+.track .mid{position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:#334155}
+.track i{position:absolute;top:0;bottom:0;border-radius:9px}
+.top5{font-size:10px;font-weight:700;color:var(--acc2);margin-left:6px}
+details{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:4px 16px}
+summary{cursor:pointer;padding:12px 0;font-weight:600}
+.empty{background:var(--panel);border:1px dashed #2b3852;border-radius:16px;padding:28px;text-align:center;color:var(--mut)}
+footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-size:12px}
+@media(max-width:640px){.lvl{grid-template-columns:repeat(3,minmax(0,1fr))}.brow{grid-template-columns:110px 1fr 54px}.stamp{display:none}}
+</style></head><body>
+<header><div class="wrap bar">
+ <div class="brand"><div class="logo">S</div><div><b>StockDesk</b><small>G2 Reversal Screener · NSE</small></div></div>
+ <div class="actions">
+  <div class="stamp">{% if rep %}Last scan {{ rep.time }}<br>Market data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
+  <form method="post" action="/run" style="margin:0">{% if busy %}<button class="btn primary" disabled><span class="spin"></span>Scanning…</button>
+  {% else %}<button class="btn primary">Run scan now</button>{% endif %}</form>
+  <a class="btn" href="/log">Logs</a><a class="btn" href="/token">Dhan token</a>
+ </div></div></header>
+<main class="wrap">
+{% if busy %}<div class="notice"><span class="spin"></span>Scan in progress — this takes 5–8 minutes. The page refreshes itself every 30 seconds.</div>{% endif %}
 
 {% if rep %}
-<h2>1. Market: <span class="{{ 'up' if rep.market.mood.startswith('BULL') else 'dn' }}">{{ rep.market.mood }}</span></h2>
-<div class="tiles">{% for k,v in rep.market.checks.items() %}<div class="tile"><b class="{{ 'up' if v else 'dn' }}">{{ 'HA' if v else 'NA' }}</b>{{ k }}</div>{% endfor %}
-<div class="tile"><b>{{ rep.market.breadth|round|int }}%</b>stock uptrend ma</div></div>
+<div class="kpis">
+ <div class="kpi regime"><div class="l">Market regime</div><div class="v {{ rep.mood_cls }}">{{ rep.mood_en }}</div>
+  <div class="chips">{% for k,v in rep.market.checks.items() %}<span class="chip {{ 'ok' if v else 'no' }}">{{ '✓' if v else '✕' }} {{ k|replace('50%+ stock uptrend','Breadth > 50%')|replace('Nifty HH-HL','Higher highs/lows')|replace('Nifty 20 EMA upar','Nifty > 20 EMA') }}</span>{% endfor %}</div></div>
+ <div class="kpi"><div class="l">Market breadth</div><div class="v num">{{ rep.market.breadth|round|int }}%</div><div class="s">of Nifty 500 above 50-DMA</div></div>
+ {% set nb = rep.g2|selectattr('V','equalto','BUY')|list|length %}{% set nw = rep.g2|selectattr('V','equalto','WATCH')|list|length %}
+ <div class="kpi"><div class="l">G2 signals today</div><div class="v num"><span class="{{ 'pos' if nb else '' }}">{{ nb }}</span> <span class="dim" style="font-size:16px">buy</span> · {{ nw }} <span class="dim" style="font-size:16px">watch</span></div><div class="s">Nifty 100 reversal setups</div></div>
+ {% if psum %}<div class="kpi"><div class="l">Paper P&amp;L (closed)</div><div class="v num {{ 'pos' if psum.realised>=0 else 'neg' }}">{{ psum.realised|inr }}</div>
+  <div class="s">Win {{ psum.win if psum.win is not none else '–' }}% · PF {{ psum.pf if psum.pf is not none else '–' }} · {{ psum.closed }} closed</div></div>
+ {% else %}<div class="kpi"><div class="l">Paper trading</div><div class="v">0</div><div class="s">trades so far</div></div>{% endif %}
+</div>
 
-{% for label, title in [('BUY','2. G2 BUY — chart + company 70+ + news OK'),('WATCH','3. G2 WATCH — Dhan app ma ALERT muko'),('AVOID','4. G2 AVOID')] %}
-{% set part = rep.g2|selectattr('V','equalto',label)|list %}
-<h2>{{ title }} <span class="mut small">({{ part|length }})</span></h2>
-{% if part %}<div class="scroll"><table><tr><th>Stock</th><th>{{ 'Entry' if label=='BUY' else 'Entry/Alert' }}</th><th>SL</th><th>Target</th><th>Qty</th><th>Nuksan / Nafo</th><th>High thi</th><th>Vol</th><th>Company</th><th>News</th><th>Kem</th></tr>
-{% for h in part %}<tr><td><b>{{ h.Symbol }}</b><br><span class="mut small">{{ h.Sector }}</span></td><td>₹{{ h.Entry }}</td><td class="dn">₹{{ h.SL }}</td><td class="up">₹{{ h.Target }}</td><td>{{ h.Qty }}</td>
-<td><span class="dn">-₹{{ h.LossRs }}</span> / <span class="up">+₹{{ h.ProfitRs }}</span></td><td>{{ h['DD%'] }}%</td><td>{{ h.VolX }}x</td>
-<td>{{ h.FScore if h.FScore is not none else '-' }}/100<br><span class="mut small">{{ h.FNote }}</span></td><td>{{ h.NScore }}/100</td><td>{{ h.Why }}</td></tr>
-{% if h.Heads and label!='WATCH' %}<tr><td></td><td colspan="10" class="mut small">{% for d,t in h.Heads %}{{ d }} {{ t }}<br>{% endfor %}</td></tr>{% endif %}{% endfor %}</table></div>
-{% else %}<p class="mut">Koi nathi.</p>{% endif %}{% endfor %}
+<section><div class="sh"><h2>Buy signals<span class="count">{{ nb }}</span></h2><p>Reversal confirmed · fundamentals 70+ · no red-flag news</p></div>
+{% set buys = rep.g2|selectattr('V','equalto','BUY')|list %}
+{% if buys %}<div class="cards">{% for h in buys %}
+ <div class="card buy"><div class="top"><div><div class="sym">{{ h.Symbol }}</div><div class="sec">{{ h.Sector }}</div></div><span class="badge buy">BUY</span></div>
+ <div class="lvl"><div><span>Entry</span><b class="num">{{ h.Entry|inr }}</b></div><div><span>Stop loss</span><b class="num neg">{{ h.SL|inr }}</b></div><div><span>Target 1:2</span><b class="num pos">{{ h.Target|inr }}</b></div></div>
+ <div class="meta"><span>Qty <b>{{ h.Qty }}</b></span><span>Risk <b class="neg">{{ h.LossRs|inr }}</b></span><span>Reward <b class="pos">{{ h.ProfitRs|inr }}</b></span><span>Hold <b>≤ 40d</b></span></div>
+ <div class="meta" style="margin-top:6px"><span>From high <b>{{ h['DD%'] }}%</b></span><span>Volume <b>{{ h.VolX }}×</b></span><span>Fundamentals <b>{{ h.FScore if h.FScore is not none else '–' }}</b></span><span>News <b>{{ h.NScore }}</b></span></div>
+ <div class="why mut">{{ h.fnote_en }}</div>
+ {% if h.Heads %}<div class="heads">{% for d,t in h.Heads %}<div>{{ d }} · {{ t }}</div>{% endfor %}</div>{% endif %}
+ </div>{% endfor %}</div>
+{% else %}<div class="empty">No buy signal today. That's normal — G2 fires about 20 times a year. Patience beats FOMO.</div>{% endif %}
+</section>
+
+{% set watch = rep.g2|selectattr('V','equalto','WATCH')|list %}
+<section><div class="sh"><h2>Watchlist<span class="count">{{ watch|length }}</span></h2><p>Within 3% of trigger — set price alerts in Dhan; buy only if the evening scan confirms</p></div>
+{% if watch %}<div class="tbl"><table><thead><tr><th>Stock</th><th class="r">Alert</th><th class="r">Stop loss</th><th class="r">Target</th><th class="r">Qty</th><th class="r">Risk / Reward</th><th class="r">From high</th><th class="r">Fund.</th><th class="r">News</th><th>Note</th></tr></thead><tbody>
+{% for h in watch %}<tr><td><b>{{ h.Symbol }}</b><div class="dim" style="font-size:11.5px">{{ h.Sector }}</div></td><td class="r num">{{ h.Entry|inr }}</td><td class="r num neg">{{ h.SL|inr }}</td><td class="r num pos">{{ h.Target|inr }}</td><td class="r num">{{ h.Qty }}</td>
+<td class="r num"><span class="neg">{{ h.LossRs|inr }}</span> / <span class="pos">{{ h.ProfitRs|inr }}</span></td><td class="r num">{{ h['DD%'] }}%</td><td class="r num">{{ h.FScore if h.FScore is not none else '–' }}</td><td class="r num">{{ h.NScore }}</td><td class="mut">{{ h.why_en }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">Nothing near a trigger right now.</div>{% endif %}
+</section>
 {% endif %}
 
-<h2>5. Paper trading (G2)</h2>
-{% if psum %}<div class="tiles">
-<div class="tile"><b>{{ psum.closed }}</b>bandh trade</div>
-<div class="tile"><b>{{ psum.win if psum.win is not none else '-' }}%</b>jeet</div>
-<div class="tile"><b>{{ psum.pf if psum.pf is not none else '-' }}</b>profit factor</div>
-<div class="tile"><b class="{{ 'up' if psum.realised>=0 else 'dn' }}">₹{{ psum.realised }}</b>bandh trade no hisaab</div>
-<div class="tile"><b>{{ psum.open }}</b>chalu trade</div>
-<div class="tile"><b class="{{ 'up' if psum.open_pnl>=0 else 'dn' }}">₹{{ psum.open_pnl }}</b>chalu trade (aaj na bhav)</div></div>
-<div class="scroll" style="margin-top:10px"><table><tr><th>Tarikh</th><th>Stock</th><th>Entry</th><th>SL</th><th>Target</th><th>Qty</th><th>Status</th><th>Exit/haal bhav</th><th>Nafo/Nuksan</th><th>Din</th></tr>
-{% for r in paper %}<tr><td>{{ r.Date }}</td><td><b>{{ r.Symbol }}</b></td><td>{{ r.Entry }}</td><td>{{ r.SL }}</td><td>{{ r.Target }}</td><td>{{ r.Qty }}</td>
-<td><span class="pill {{ 'up' if r.Status=='TARGET' else ('dn' if r.Status=='SL' else '') }}">{{ r.Status }}</span></td><td>{{ r.Exit }}</td>
-<td class="{{ 'up' if (r.PnL or '0')|float>=0 else 'dn' }}">₹{{ r.PnL }}</td><td>{{ r.Days }}/40</td></tr>{% endfor %}</table></div>
-<p class="mut small">Lakshya: 2 mahina ma ochhama ochha 10 bandh trade ane profit factor 1.3+ hoy to j sachha paisa vicharva.</p>
-{% else %}<p class="mut">Haju koi paper trade nathi. G2 BUY aavshe tyare aapoaap umerashe.</p>{% endif %}
+<section><div class="sh"><h2>Paper trading</h2><p>Every G2 buy is logged automatically — no real money. Goal: 10+ closed trades with profit factor ≥ 1.3 before going live.</p></div>
+{% if psum %}
+<div class="kpis" style="margin-bottom:12px">
+ <div class="kpi"><div class="l">Realised P&amp;L</div><div class="v num {{ 'pos' if psum.realised>=0 else 'neg' }}">{{ psum.realised|inr }}</div><div class="s">{{ psum.closed }} closed trades</div></div>
+ <div class="kpi"><div class="l">Open P&amp;L</div><div class="v num {{ 'pos' if psum.open_pnl>=0 else 'neg' }}">{{ psum.open_pnl|inr }}</div><div class="s">{{ psum.open }} open trades</div></div>
+ <div class="kpi"><div class="l">Win rate</div><div class="v num">{{ psum.win if psum.win is not none else '–' }}{% if psum.win is not none %}%{% endif %}</div><div class="s">closed trades</div></div>
+ <div class="kpi"><div class="l">Profit factor</div><div class="v num {{ 'pos' if psum.pf and psum.pf>=1.3 else '' }}">{{ psum.pf if psum.pf is not none else '–' }}</div><div class="s">target ≥ 1.3</div></div>
+</div>
+<div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">Target</th><th class="r">Qty</th><th>Status</th><th class="r">Exit / LTP</th><th class="r">P&amp;L</th><th>Holding</th></tr></thead><tbody>
+{% for r in paper %}<tr><td class="num mut">{{ r.Date }}</td><td><b>{{ r.Symbol }}</b></td><td class="r num">{{ r.Entry|inr }}</td><td class="r num neg">{{ r.SL|inr }}</td><td class="r num pos">{{ r.Target|inr }}</td><td class="r num">{{ r.Qty }}</td>
+<td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td><td class="r num">{{ r.Exit|inr if r.Exit else '–' }}</td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|inr }}</td>
+<td class="num"><span class="prog"><i style="width:{{ r.days_pct }}%"></i></span>{{ r.Days or 0 }}/40d</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<div class="empty">No paper trades yet. They will appear here automatically when G2 gives a buy signal.</div>{% endif %}
+</section>
 
-{% if rep %}<h2>6. Sector (1 mahina RS vs Nifty)</h2>
-<div class="scroll"><table>{% for n,v,t in rep.sectors %}<tr><td>{{ n }}{% if t %} <span class="pill up">TOP</span>{% endif %}</td><td class="{{ 'up' if v>=0 else 'dn' }}">{{ '%+.1f'|format(v) }}%</td></tr>{% endfor %}</table></div>
-{% if rep.breakout %}<h2>7. Rit B breakout <span class="mut small">(backtest FAIL — fakt jankari)</span></h2>
-<div class="scroll"><table><tr><th>Stock</th><th>Nirnay</th><th>Entry/Alert</th><th>SL</th><th>Target</th><th>Company</th></tr>
-{% for b in rep.breakout %}<tr><td>{{ b.Symbol }}</td><td>{{ b.Verdict }}</td><td>₹{{ b.Entry }}</td><td>₹{{ b.SL }}</td><td>₹{{ b.T1 }}</td><td>{{ b.FScore }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if rep %}
+<section><div class="sh"><h2>Sector strength</h2><p>1-month return vs Nifty · top 5 highlighted</p></div>
+<div class="bars">{% for n,v,t in rep.sectors %}{% set w = (v|abs) / rep.sec_max * 50 %}
+<div class="brow"><div>{{ n }}{% if t %}<span class="top5">TOP 5</span>{% endif %}</div>
+<div class="track"><span class="mid"></span><i style="{% if v>=0 %}left:50%;width:{{ w }}%;background:var(--pos){% else %}right:50%;width:{{ w }}%;background:var(--neg){% endif %};opacity:{{ 1 if t else 0.55 }}"></i></div>
+<div class="r num {{ 'pos' if v>=0 else 'neg' }}" style="text-align:right">{{ '%+.1f'|format(v) }}%</div></div>{% endfor %}</div>
+</section>
+
+{% set avoid = rep.g2|selectattr('V','equalto','AVOID')|list %}
+{% if avoid %}<section><details><summary>Filtered out by fundamentals / news <span class="count">{{ avoid|length }}</span></summary>
+<div class="tbl" style="margin-bottom:14px"><table><thead><tr><th>Stock</th><th>Reason</th><th class="r">Fund.</th><th class="r">News</th><th>Fundamentals</th></tr></thead><tbody>
+{% for h in avoid %}<tr><td><b>{{ h.Symbol }}</b></td><td class="neg">{{ h.why_en }}</td><td class="r num">{{ h.FScore if h.FScore is not none else '–' }}</td><td class="r num">{{ h.NScore }}</td><td class="mut">{{ h.fnote_en }}</td></tr>{% endfor %}
+</tbody></table></div></details></section>{% endif %}
+
+{% if rep.breakout %}<section><details><summary>Strategy B breakouts — for reference only (failed backtest) <span class="count">{{ rep.breakout|length }}</span></summary>
+<div class="tbl" style="margin-bottom:14px"><table><thead><tr><th>Stock</th><th>Verdict</th><th class="r">Entry / Alert</th><th class="r">Stop</th><th class="r">Target</th><th class="r">Fund.</th><th>Note</th></tr></thead><tbody>
+{% for b in rep.breakout %}<tr><td><b>{{ b.Symbol }}</b></td><td>{{ b.Verdict }}</td><td class="r num">{{ b.Entry|inr }}</td><td class="r num neg">{{ b.SL|inr }}</td><td class="r num pos">{{ b.T1|inr }}</td><td class="r num">{{ b.FScore if b.FScore is not none else '–' }}</td><td class="mut">{{ b.why_en }}</td></tr>{% endfor %}
+</tbody></table></div></details></section>{% endif %}
+{% elif not busy %}
+<section><div class="empty"><b style="color:var(--ink)">No scan yet.</b><br>The server scans automatically at 3:45 PM IST, Monday to Friday — or press <b>Run scan now</b>.</div></section>
 {% endif %}
-</div></body></html>"""
+</main>
+<footer><div class="wrap">Rules: G2 reversal on Nifty 100 · entry on confirmed close · stop below 10-day low · target 1:2 · max 40 trading days. Educational tool, not investment advice. Never trade without a stop loss.</div></footer>
+</body></html>"""
 
 
 @app.get("/")
 def home():
-    f = APP_DIR / "reports" / "latest.json"
-    rep = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
     paper, psum = paper_table()
-    return render_template_string(PAGE, rep=rep, paper=paper, psum=psum, busy=running())
+    return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, busy=running())
 
 
 @app.post("/run")
@@ -150,18 +325,21 @@ def run_now():
 
 @app.get("/log")
 def log():
-    txt = LOG.read_text(encoding="utf-8", errors="replace")[-20000:] if LOG.exists() else "Haju log nathi."
+    txt = LOG.read_text(encoding="utf-8", errors="replace")[-30000:] if LOG.exists() else "No log yet."
     return Response(txt, mimetype="text/plain; charset=utf-8")
 
 
-TOKEN_PAGE = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dhan token</title>
-<body style="font:16px system-ui;max-width:560px;margin:30px auto;padding:0 16px">
-<h2>Dhan token badlo</h2><p><b>Server par Nivesh chalu hoy to token dar 30 minute aapoaap aave che — kai karvanu nathi.</b>
-Nivesh na hoy tyare j: web.dhan.co → My Profile → "Access DhanHQ APIs" mathi navo token banavi ahiya nakho.
-Chhello badlav: {{ when }}</p>{% if ok %}<p style="color:green">Token save thayo.</p>{% endif %}
-<form method="post"><p><label>Client ID<br><input name="cid" value="{{ cid }}" style="width:100%;padding:10px;font-size:16px"></label></p>
-<p><label>Navo Access Token<br><textarea name="tok" rows="4" style="width:100%;padding:10px;font-size:14px" required></textarea></label></p>
-<button style="padding:10px 16px;font-size:16px">Save</button> <a href="/">Paachha</a></form></body>"""
+TOKEN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dhan token · StockDesk</title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<style>{{ css|safe }} .box{max-width:560px;margin:60px auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px}
+input,textarea{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:11px;font:14px Inter,sans-serif;margin-top:6px}
+label{display:block;margin-top:14px;font-size:13px;color:var(--mut)} .ok{color:var(--pos)} .auto{background:#22c55e12;border:1px solid #22c55e44;border-radius:10px;padding:10px 12px;font-size:13px;margin:12px 0}</style></head>
+<body><div class="box"><h2 style="margin:0">Dhan access token</h2>
+<div class="auto">Synced automatically from <b>Nivesh</b> every 30 minutes — nothing to do. Use this form only if Nivesh is not running.</div>
+<p class="mut" style="font-size:13px">Last update: {{ when }}</p>{% if ok %}<p class="ok">Token saved.</p>{% endif %}
+<form method="post"><label>Client ID<input name="cid" value="{{ cid }}"></label>
+<label>New access token<textarea name="tok" rows="4" required></textarea></label>
+<div style="display:flex;gap:8px;margin-top:16px"><button class="btn primary">Save</button><a class="btn" href="/">Back</a></div></form></div></body></html>"""
 
 
 @app.route("/token", methods=["GET", "POST"])
@@ -173,7 +351,8 @@ def token():
         cid = request.form.get("cid", "").strip()
         if tok and "\n" not in tok and cid.isdigit():
             e["DHAN_ACCESS_TOKEN"], e["DHAN_CLIENT_ID"] = tok, cid
-            e["TOKEN_UPDATED"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+            e["TOKEN_UPDATED"] = datetime.now().strftime("%Y-%m-%d %H:%M") + " (manual)"
             write_env(e)
             ok = True
-    return render_template_string(TOKEN_PAGE, cid=e.get("DHAN_CLIENT_ID", ""), when=e.get("TOKEN_UPDATED", "setup vakhate"), ok=ok)
+    return render_template_string(TOKEN_PAGE, css=BASE_CSS, cid=e.get("DHAN_CLIENT_ID", ""),
+                                  when=e.get("TOKEN_UPDATED", "at setup"), ok=ok)
