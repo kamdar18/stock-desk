@@ -148,6 +148,74 @@ def paper_table():
     return rows, summ, account(df)
 
 
+# ---------------- live prices (Dhan) ----------------
+_scrip = {"mtime": 0, "map": {}}
+_pcache = {"t": 0, "key": "", "data": {}}
+_plock = threading.Lock()
+
+
+def scrip_map():
+    f = APP_DIR / "dhan_scrip_master.csv"
+    if not f.exists():
+        return {}
+    m = f.stat().st_mtime
+    if m != _scrip["mtime"]:
+        df = pd.read_csv(f, low_memory=False, usecols=lambda c: c in (
+            "SEM_EXM_EXCH_ID", "SEM_INSTRUMENT_NAME", "SEM_SERIES", "SEM_TRADING_SYMBOL", "SEM_SMST_SECURITY_ID"))
+        eq = df[(df.SEM_EXM_EXCH_ID == "NSE") & (df.SEM_INSTRUMENT_NAME == "EQUITY")]
+        if "SEM_SERIES" in eq:
+            eq = eq[eq.SEM_SERIES == "EQ"]
+        _scrip.update(mtime=m, map=dict(zip(eq.SEM_TRADING_SYMBOL, eq.SEM_SMST_SECURITY_ID.astype(int))))
+    return _scrip["map"]
+
+
+def market_open():
+    n = datetime.now()   # server samay IST che
+    return n.weekday() < 5 and (9, 15) <= (n.hour, n.minute) <= (15, 30)
+
+
+def fetch_prices(syms):
+    key = ",".join(sorted(syms))
+    with _plock:
+        fresh = 15 if market_open() else 600
+        if _pcache["key"] == key and time.time() - _pcache["t"] < fresh:
+            return _pcache["data"]
+        mp = scrip_map()
+        ids = {mp[s]: s for s in syms if s in mp}
+        out = {}
+        if ids:
+            try:
+                from dhanhq import DhanContext, dhanhq
+                e = read_env()
+                d = dhanhq(DhanContext(e.get("DHAN_CLIENT_ID", ""), e.get("DHAN_ACCESS_TOKEN", "")))
+                r = d.ohlc_data({"NSE_EQ": list(ids)})
+                rows = ((r.get("data") or {}).get("data") or {}).get("NSE_EQ", {}) if isinstance(r, dict) else {}
+                for k, v in rows.items():
+                    sym = ids.get(int(k))
+                    ltp = v.get("last_price")
+                    prev = (v.get("ohlc") or {}).get("close")
+                    if sym and ltp:
+                        out[sym] = {"ltp": ltp, "chg": round((ltp / prev - 1) * 100, 2) if prev else None}
+            except Exception as ex:
+                out = {"_error": str(ex)[:120]}
+        _pcache.update(t=time.time(), key=key, data=out)
+        return out
+
+
+@app.get("/api/status")
+def api_status():
+    f = APP_DIR / "reports" / "latest.json"
+    t = json.loads(f.read_text(encoding="utf-8")).get("time") if f.exists() else None
+    return {"busy": running(), "scan": t}
+
+
+@app.get("/api/prices")
+def api_prices():
+    syms = [x.strip().upper() for x in request.args.get("s", "").split(",") if x.strip()][:60]
+    data = fetch_prices(syms) if syms else {}
+    return {"prices": data, "time": datetime.now().strftime("%H:%M:%S"), "open": market_open()}
+
+
 def inr(x):
     try:
         x = float(x)
@@ -178,7 +246,6 @@ padding:9px 14px;border-radius:10px;font:600 13.5px Inter,sans-serif;cursor:poin
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>StockDesk · G2 Screener</title>
-{% if busy %}<meta http-equiv="refresh" content="30">{% endif %}
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>{{ css|safe }}
 header{position:sticky;top:0;z-index:5;background:rgba(10,15,28,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
@@ -240,6 +307,13 @@ td.r,th.r{text-align:right}
 .legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--mut)}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 .dot.inv{background:var(--acc)}.dot.cash{background:#22d3ee88}
 @media(max-width:640px){.acct{grid-template-columns:1fr}}
+.notice.ready{background:#22c55e14;border-color:#22c55e55;color:#bbf7d0}
+.live-ind{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--mut);margin-right:4px}
+.ldot{width:8px;height:8px;border-radius:50%;background:var(--dim)}.ldot.on{background:var(--pos);box-shadow:0 0 0 0 #22c55e88;animation:pl 2s infinite}
+@keyframes pl{70%{box-shadow:0 0 0 7px #22c55e00}100%{box-shadow:0 0 0 0 #22c55e00}}
+.ltp{font-weight:700}.sub{display:block;font-size:11px;font-weight:500}
+.trig{display:inline-block;font-size:10px;font-weight:800;padding:1px 6px;border-radius:99px;background:#f59e0b22;color:var(--warn);margin-top:2px}
+.now{font-size:13px;margin-top:6px}.flash{animation:fl 1s}@keyframes fl{from{background:#6366f133}to{background:transparent}}
 details{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:4px 16px}
 summary{cursor:pointer;padding:12px 0;font-weight:600}
 .empty{background:var(--panel);border:1px dashed #2b3852;border-radius:16px;padding:28px;text-align:center;color:var(--mut)}
@@ -247,7 +321,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
  .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
- .stamp{display:none}.mstamp{display:block!important}
+ .stamp{display:none}.mstamp{display:block!important}.live-ind{grid-column:1/-1;order:9;justify-content:flex-end}
  main{padding-top:14px}
  .kpis{grid-template-columns:1fr 1fr;gap:10px}.kpis.top .kpi:last-child{grid-column:1/-1}.kpi{padding:13px}.kpi .v{font-size:21px}.kpi.regime{grid-column:1/-1}
  .sh{display:block}.sh p{margin-top:4px}
@@ -268,6 +342,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <header><div class="wrap bar">
  <div class="brand"><div class="logo">S</div><div><b>StockDesk</b><small>G2 Reversal Screener · NSE</small></div></div>
  <div class="actions">
+  <div class="live-ind" id="liveInd"><span class="ldot"></span><span id="liveTxt">Live prices…</span></div>
   <div class="stamp">{% if rep %}Last scan {{ rep.time }}<br>Market data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
   <form method="post" action="/run" style="margin:0">{% if busy %}<button class="btn primary" disabled><span class="spin"></span>Scanning…</button>
   {% else %}<button class="btn primary">Run scan</button>{% endif %}</form>
@@ -275,7 +350,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  </div></div></header>
 <main class="wrap">
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
-{% if busy %}<div class="notice"><span class="spin"></span>Scan in progress — this takes 5–8 minutes. The page refreshes itself every 30 seconds.</div>{% endif %}
+<div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan in progress — takes 5–8 minutes. New results will be offered here when ready.</div>
+<div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
 
 {% if rep %}
 <div class="kpis top">
@@ -291,7 +367,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <section><div class="sh"><h2>Buy signals<span class="count">{{ nb }}</span></h2><p>Reversal confirmed · fundamentals 70+ · no red-flag news</p></div>
 {% set buys = rep.g2|selectattr('V','equalto','BUY')|list %}
 {% if buys %}<div class="cards">{% for h in buys %}
- <div class="card buy"><div class="top"><div><div class="sym">{{ h.Symbol }}</div><div class="sec">{{ h.Sector }}</div></div><span class="badge buy">BUY</span></div>
+ <div class="card buy"><div class="top"><div><div class="sym">{{ h.Symbol }}</div><div class="sec">{{ h.Sector }}</div></div><div style="text-align:right"><span class="badge buy">BUY</span><div class="now live" data-sym="{{ h.Symbol }}" data-kind="card"></div></div></div>
  <div class="lvl"><div><span>Entry</span><b class="num">{{ h.Entry|inr }}</b></div><div><span>Stop loss</span><b class="num neg">{{ h.SL|inr }}</b></div><div><span>Target 1:2</span><b class="num pos">{{ h.Target|inr }}</b></div></div>
  <div class="meta"><span>Qty <b>{{ h.Qty }}</b></span><span>Risk <b class="neg">{{ h.LossRs|inr }}</b></span><span>Reward <b class="pos">{{ h.ProfitRs|inr }}</b></span><span>Hold <b>≤ 40d</b></span></div>
  <div class="meta" style="margin-top:6px"><span>From high <b>{{ h['DD%'] }}%</b></span><span>Volume <b>{{ h.VolX }}×</b></span><span>Fundamentals <b>{{ h.FScore if h.FScore is not none else '–' }}</b></span><span>News <b>{{ h.NScore }}</b></span></div>
@@ -303,8 +379,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 
 {% set watch = rep.g2|selectattr('V','equalto','WATCH')|list %}
 <section><div class="sh"><h2>Watchlist<span class="count">{{ watch|length }}</span></h2><p>Within 3% of trigger — set price alerts in Dhan; buy only if the evening scan confirms</p></div>
-{% if watch %}<div class="tbl"><table><thead><tr><th>Stock</th><th class="r">Alert</th><th class="r">Stop loss</th><th class="r">Target</th><th class="r">Qty</th><th class="r">Risk / Reward</th><th class="r">From high</th><th class="r">Fund.</th><th class="r">News</th><th>Note</th></tr></thead><tbody>
-{% for h in watch %}<tr><td><b>{{ h.Symbol }}</b><div class="dim" style="font-size:11.5px">{{ h.Sector }}</div></td><td class="r num">{{ h.Entry|inr }}</td><td class="r num neg">{{ h.SL|inr }}</td><td class="r num pos">{{ h.Target|inr }}</td><td class="r num">{{ h.Qty }}</td>
+{% if watch %}<div class="tbl"><table><thead><tr><th>Stock</th><th class="r">LTP</th><th class="r">Alert</th><th class="r">Stop loss</th><th class="r">Target</th><th class="r">Qty</th><th class="r">Risk / Reward</th><th class="r">From high</th><th class="r">Fund.</th><th class="r">News</th><th>Note</th></tr></thead><tbody>
+{% for h in watch %}<tr><td><b>{{ h.Symbol }}</b><div class="dim" style="font-size:11.5px">{{ h.Sector }}</div></td><td class="r num live" data-sym="{{ h.Symbol }}" data-kind="watch" data-alert="{{ h.Entry }}"><span class="dim">–</span></td><td class="r num">{{ h.Entry|inr }}</td><td class="r num neg">{{ h.SL|inr }}</td><td class="r num pos">{{ h.Target|inr }}</td><td class="r num">{{ h.Qty }}</td>
 <td class="r num"><span class="neg">{{ h.LossRs|inr }}</span> / <span class="pos">{{ h.ProfitRs|inr }}</span></td><td class="r num">{{ h['DD%'] }}%</td><td class="r num">{{ h.FScore if h.FScore is not none else '–' }}</td><td class="r num">{{ h.NScore }}</td><td class="mut">{{ h.why_en }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">Nothing near a trigger right now.</div>{% endif %}
 </section>
@@ -325,7 +401,9 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>
 <div class="tbl"><table><thead><tr><th>Stock</th><th>Date</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">Target</th><th class="r">Qty</th><th>Status</th><th class="r">Exit / LTP</th><th class="r">P&amp;L</th><th>Holding</th></tr></thead><tbody>
 {% for r in paper %}<tr><td><b>{{ r.Symbol }}</b></td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num neg">{{ r.SL|inr }}</td><td class="r num pos">{{ r.Target|inr }}</td><td class="r num">{{ r.Qty }}</td>
-<td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td><td class="r num">{{ r.Exit|inr if r.Exit else '–' }}</td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|inr }}</td>
+<td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td>
+{% if r.Status=='OPEN' %}<td class="r num live" data-sym="{{ r.Symbol }}" data-kind="paper" data-entry="{{ r.Entry }}" data-qty="{{ r.Qty }}">{{ r.Exit|inr if r.Exit else '–' }}</td><td class="r num livepnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-sym="{{ r.Symbol }}">{{ r.pnl|inr }}</td>
+{% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}</td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|inr }}</td>{% endif %}
 <td class="num"><span class="prog"><i style="width:{{ r.days_pct }}%"></i></span>{{ r.Days or 0 }}/40d</td></tr>{% endfor %}
 </tbody></table></div>
 {% else %}<div class="empty">No paper trades yet — the full {{ acct.start|round|int|inr }} is in cash. Trades appear here automatically when G2 gives a buy signal.</div>{% endif %}
@@ -355,6 +433,53 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </main>
 <footer><div class="wrap">Rules: G2 reversal on Nifty 100 · entry on confirmed close · stop below 10-day low · target 1:2 · max 40 trading days. Educational tool, not investment advice. Never trade without a stop loss.</div></footer>
 <script>
+(function(){
+  var cells=[].slice.call(document.querySelectorAll('.live'));
+  var syms=[...new Set(cells.map(function(c){return c.dataset.sym}))];
+  var ind=document.getElementById('liveInd'),txt=document.getElementById('liveTxt'),dot=ind&&ind.querySelector('.ldot');
+  if(!syms.length){if(ind)ind.style.display='none';return}
+  var fmt=function(n){return '₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2})};
+  var last={};
+  function paint(p){
+    cells.forEach(function(c){
+      var q=p[c.dataset.sym]; if(!q)return;
+      var chg=q.chg==null?'':'<span class="sub '+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'% today</span>';
+      if(c.dataset.kind==='watch'){
+        var a=parseFloat(c.dataset.alert),gap=(a/q.ltp-1)*100;
+        var t=q.ltp>=a?'<span class="trig">ABOVE ALERT</span>':'<span class="sub dim">'+gap.toFixed(1)+'% to alert</span>';
+        c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span>'+chg+t;
+      }else if(c.dataset.kind==='card'){
+        c.innerHTML='<span class="dim">Now </span><b class="num">'+fmt(q.ltp)+'</b> '+(q.chg==null?'':'<span class="'+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'%</span>');
+      }else if(c.dataset.kind==='paper'){
+        c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span>'+chg;
+        var pn=(q.ltp-parseFloat(c.dataset.entry))*parseFloat(c.dataset.qty);
+        var pc=c.parentNode.querySelector('.livepnl'); if(pc){pc.textContent=(pn<0?'-':'')+fmt(Math.abs(pn));pc.className='r num livepnl '+(pn>=0?'pos':'neg')}
+      }
+      if(last[c.dataset.sym]!==undefined&&last[c.dataset.sym]!==q.ltp){c.classList.remove('flash');void c.offsetWidth;c.classList.add('flash')}
+    });
+    Object.keys(p).forEach(function(k){if(p[k]&&p[k].ltp)last[k]=p[k].ltp});
+  }
+  function load(){
+    fetch('/api/prices?s='+encodeURIComponent(syms.join(',')),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
+      if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';dot.className='ldot';return}
+      paint(j.prices||{});
+      txt.textContent=(j.open?'Live · ':'Market closed · ')+j.time; dot.className='ldot'+(j.open?' on':'');
+      setTimeout(load, j.open?15000:300000);
+    }).catch(function(){txt.textContent='Prices offline';setTimeout(load,60000)});
+  }
+  load();
+})();
+(function(){
+  var shown={{ (rep.time if rep else '')|tojson }}, busy={{ 'true' if busy else 'false' }};
+  function poll(){
+    fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
+      document.getElementById('busyNote').style.display=j.busy?'flex':'none';
+      if(j.scan&&j.scan!==shown&&!j.busy){document.getElementById('readyNote').style.display='flex'}
+      setTimeout(poll, j.busy?20000:120000);
+    }).catch(function(){setTimeout(poll,60000)});
+  }
+  setTimeout(poll, busy?20000:120000);
+})();
 document.querySelectorAll('.tbl table').forEach(function(t){
   var h=[].map.call(t.querySelectorAll('thead th'),function(x){return x.textContent});
   t.querySelectorAll('tbody tr').forEach(function(r){[].forEach.call(r.children,function(c,i){c.setAttribute('data-l',h[i]||'')})});
