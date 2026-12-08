@@ -108,10 +108,28 @@ def load_report():
     return rep
 
 
+PAPER_START = float(read_env().get("PAPER_START", 100000)) if ENV_FILE.exists() else 100000.0
+COST = 0.15
+
+
+def account(df):
+    num = lambda c: pd.to_numeric(df[c], errors="coerce").fillna(0) if c in df else pd.Series(0, index=df.index)
+    entry, qty, pnl = num("Entry"), num("Qty"), num("PnL")
+    exitp = pd.to_numeric(df.get("Exit", pd.Series("", index=df.index)), errors="coerce")
+    op = df["Status"] == "OPEN"
+    invested = float((entry * qty)[op].sum())
+    mv = float((exitp.fillna(entry) * qty)[op].sum())
+    realised = float(pnl[~op].sum())
+    cash = PAPER_START + realised - invested - invested * COST / 100
+    eq = cash + mv
+    return {"start": PAPER_START, "cash": cash, "invested": invested, "mv": mv, "equity": eq,
+            "ret": (eq / PAPER_START - 1) * 100, "realised": realised, "cash_pct": max(0, min(100, cash / eq * 100)) if eq else 0}
+
+
 def paper_table():
     f = APP_DIR / "paper_g2.csv"
     if not f.exists():
-        return [], None
+        return [], None, account(pd.DataFrame({"Status": [], "Entry": [], "Qty": [], "PnL": [], "Exit": []}))
     df = pd.read_csv(f, dtype=str).fillna("")
     num = pd.to_numeric(df["PnL"], errors="coerce").fillna(0)
     closed = df["Status"] != "OPEN"
@@ -127,7 +145,7 @@ def paper_table():
     summ = {"closed": int(closed.sum()), "open": int((~closed).sum()),
             "win": round(float((num[closed] > 0).mean() * 100)) if closed.any() else None,
             "pf": round(w / l, 2) if l else None, "realised": float(num[closed].sum()), "open_pnl": float(num[~closed].sum())}
-    return rows, summ
+    return rows, summ, account(df)
 
 
 def inr(x):
@@ -216,33 +234,58 @@ td.r,th.r{text-align:right}
 .track .mid{position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:#334155}
 .track i{position:absolute;top:0;bottom:0;border-radius:9px}
 .top5{font-size:10px;font-weight:700;color:var(--acc2);margin-left:6px}
+.acct{display:grid;grid-template-columns:minmax(0,260px) 1fr;gap:24px;align-items:center;background:linear-gradient(135deg,#131c36,var(--panel));border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:12px}
+.acct .l{font-size:12px;color:var(--mut)}.acct .big{font-size:32px;font-weight:800;letter-spacing:-.02em}.acct .s{font-size:12.5px;color:var(--mut)}
+.split{height:14px;border-radius:9px;background:#22d3ee33;overflow:hidden}.split i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),#8b5cf6)}
+.legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--mut)}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.dot.inv{background:var(--acc)}.dot.cash{background:#22d3ee88}
+@media(max-width:640px){.acct{grid-template-columns:1fr}}
 details{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:4px 16px}
 summary{cursor:pointer;padding:12px 0;font-weight:600}
 .empty{background:var(--panel);border:1px dashed #2b3852;border-radius:16px;padding:28px;text-align:center;color:var(--mut)}
 footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-size:12px}
-@media(max-width:640px){.lvl{grid-template-columns:repeat(3,minmax(0,1fr))}.brow{grid-template-columns:110px 1fr 54px}.stamp{display:none}}
+@media(max-width:700px){
+ .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
+ .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
+ .stamp{display:none}.mstamp{display:block!important}
+ main{padding-top:14px}
+ .kpis{grid-template-columns:1fr 1fr;gap:10px}.kpis.top .kpi:last-child{grid-column:1/-1}.kpi{padding:13px}.kpi .v{font-size:21px}.kpi.regime{grid-column:1/-1}
+ .sh{display:block}.sh p{margin-top:4px}
+ .cards{grid-template-columns:1fr}
+ .brow{grid-template-columns:118px 1fr 52px;gap:8px;font-size:12px}
+ .tbl{background:none;border:0;overflow:visible}
+ .tbl thead{display:none}
+ .tbl tr{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+ .tbl td{border:0;padding:0;white-space:normal;text-align:left!important;font-size:13.5px}
+ .tbl td::before{content:attr(data-l);display:block;font-size:10.5px;color:var(--dim);margin-bottom:1px}
+ .tbl td:first-child{grid-column:1/-1;font-size:16px}.tbl td:first-child::before{display:none}
+ .tbl td:last-child{grid-column:1/-1}
+ .prog{width:60%}
+ details{padding:2px 12px}
+ .acct .big{font-size:28px}
+}
 </style></head><body>
 <header><div class="wrap bar">
  <div class="brand"><div class="logo">S</div><div><b>StockDesk</b><small>G2 Reversal Screener · NSE</small></div></div>
  <div class="actions">
   <div class="stamp">{% if rep %}Last scan {{ rep.time }}<br>Market data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
   <form method="post" action="/run" style="margin:0">{% if busy %}<button class="btn primary" disabled><span class="spin"></span>Scanning…</button>
-  {% else %}<button class="btn primary">Run scan now</button>{% endif %}</form>
-  <a class="btn" href="/log">Logs</a><a class="btn" href="/token">Dhan token</a>
+  {% else %}<button class="btn primary">Run scan</button>{% endif %}</form>
+  <a class="btn" href="/log">Logs</a><a class="btn" href="/token">Token</a>
  </div></div></header>
 <main class="wrap">
+<div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 {% if busy %}<div class="notice"><span class="spin"></span>Scan in progress — this takes 5–8 minutes. The page refreshes itself every 30 seconds.</div>{% endif %}
 
 {% if rep %}
-<div class="kpis">
+<div class="kpis top">
  <div class="kpi regime"><div class="l">Market regime</div><div class="v {{ rep.mood_cls }}">{{ rep.mood_en }}</div>
   <div class="chips">{% for k,v in rep.market.checks.items() %}<span class="chip {{ 'ok' if v else 'no' }}">{{ '✓' if v else '✕' }} {{ k|replace('50%+ stock uptrend','Breadth > 50%')|replace('Nifty HH-HL','Higher highs/lows')|replace('Nifty 20 EMA upar','Nifty > 20 EMA') }}</span>{% endfor %}</div></div>
  <div class="kpi"><div class="l">Market breadth</div><div class="v num">{{ rep.market.breadth|round|int }}%</div><div class="s">of Nifty 500 above 50-DMA</div></div>
  {% set nb = rep.g2|selectattr('V','equalto','BUY')|list|length %}{% set nw = rep.g2|selectattr('V','equalto','WATCH')|list|length %}
  <div class="kpi"><div class="l">G2 signals today</div><div class="v num"><span class="{{ 'pos' if nb else '' }}">{{ nb }}</span> <span class="dim" style="font-size:16px">buy</span> · {{ nw }} <span class="dim" style="font-size:16px">watch</span></div><div class="s">Nifty 100 reversal setups</div></div>
- {% if psum %}<div class="kpi"><div class="l">Paper P&amp;L (closed)</div><div class="v num {{ 'pos' if psum.realised>=0 else 'neg' }}">{{ psum.realised|inr }}</div>
-  <div class="s">Win {{ psum.win if psum.win is not none else '–' }}% · PF {{ psum.pf if psum.pf is not none else '–' }} · {{ psum.closed }} closed</div></div>
- {% else %}<div class="kpi"><div class="l">Paper trading</div><div class="v">0</div><div class="s">trades so far</div></div>{% endif %}
+ <div class="kpi"><div class="l">Virtual balance</div><div class="v num">{{ acct.equity|round|int|inr }}</div>
+  <div class="s"><span class="{{ 'pos' if acct.ret>=0 else 'neg' }}">{{ '%+.2f'|format(acct.ret) }}%</span> since start · cash {{ acct.cash|round|int|inr }}</div></div>
 </div>
 
 <section><div class="sh"><h2>Buy signals<span class="count">{{ nb }}</span></h2><p>Reversal confirmed · fundamentals 70+ · no red-flag news</p></div>
@@ -267,7 +310,12 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </section>
 {% endif %}
 
-<section><div class="sh"><h2>Paper trading</h2><p>Every G2 buy is logged automatically — no real money. Goal: 10+ closed trades with profit factor ≥ 1.3 before going live.</p></div>
+<section><div class="sh"><h2>Paper trading · virtual account</h2><p>Starts with {{ acct.start|round|int|inr }}. Each G2 buy risks 1% of the account (max 20% per stock, 5 open trades) · 0.15% costs per side.</p></div>
+<div class="acct">
+ <div><div class="l">Account value</div><div class="big num">{{ acct.equity|round|int|inr }}</div><div class="s"><span class="{{ 'pos' if acct.ret>=0 else 'neg' }}">{{ '%+.2f'|format(acct.ret) }}%</span> on {{ acct.start|round|int|inr }}</div></div>
+ <div class="alloc"><div class="split"><i style="width:{{ 100-acct.cash_pct }}%"></i></div>
+  <div class="legend"><span><b class="dot inv"></b>Invested {{ acct.mv|round|int|inr }}</span><span><b class="dot cash"></b>Cash {{ acct.cash|round|int|inr }}</span><span>Realised {{ acct.realised|round|int|inr }}</span></div></div>
+</div>
 {% if psum %}
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Realised P&amp;L</div><div class="v num {{ 'pos' if psum.realised>=0 else 'neg' }}">{{ psum.realised|inr }}</div><div class="s">{{ psum.closed }} closed trades</div></div>
@@ -275,12 +323,12 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Win rate</div><div class="v num">{{ psum.win if psum.win is not none else '–' }}{% if psum.win is not none %}%{% endif %}</div><div class="s">closed trades</div></div>
  <div class="kpi"><div class="l">Profit factor</div><div class="v num {{ 'pos' if psum.pf and psum.pf>=1.3 else '' }}">{{ psum.pf if psum.pf is not none else '–' }}</div><div class="s">target ≥ 1.3</div></div>
 </div>
-<div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">Target</th><th class="r">Qty</th><th>Status</th><th class="r">Exit / LTP</th><th class="r">P&amp;L</th><th>Holding</th></tr></thead><tbody>
-{% for r in paper %}<tr><td class="num mut">{{ r.Date }}</td><td><b>{{ r.Symbol }}</b></td><td class="r num">{{ r.Entry|inr }}</td><td class="r num neg">{{ r.SL|inr }}</td><td class="r num pos">{{ r.Target|inr }}</td><td class="r num">{{ r.Qty }}</td>
+<div class="tbl"><table><thead><tr><th>Stock</th><th>Date</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">Target</th><th class="r">Qty</th><th>Status</th><th class="r">Exit / LTP</th><th class="r">P&amp;L</th><th>Holding</th></tr></thead><tbody>
+{% for r in paper %}<tr><td><b>{{ r.Symbol }}</b></td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num neg">{{ r.SL|inr }}</td><td class="r num pos">{{ r.Target|inr }}</td><td class="r num">{{ r.Qty }}</td>
 <td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td><td class="r num">{{ r.Exit|inr if r.Exit else '–' }}</td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|inr }}</td>
 <td class="num"><span class="prog"><i style="width:{{ r.days_pct }}%"></i></span>{{ r.Days or 0 }}/40d</td></tr>{% endfor %}
 </tbody></table></div>
-{% else %}<div class="empty">No paper trades yet. They will appear here automatically when G2 gives a buy signal.</div>{% endif %}
+{% else %}<div class="empty">No paper trades yet — the full {{ acct.start|round|int|inr }} is in cash. Trades appear here automatically when G2 gives a buy signal.</div>{% endif %}
 </section>
 
 {% if rep %}
@@ -306,13 +354,19 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% endif %}
 </main>
 <footer><div class="wrap">Rules: G2 reversal on Nifty 100 · entry on confirmed close · stop below 10-day low · target 1:2 · max 40 trading days. Educational tool, not investment advice. Never trade without a stop loss.</div></footer>
+<script>
+document.querySelectorAll('.tbl table').forEach(function(t){
+  var h=[].map.call(t.querySelectorAll('thead th'),function(x){return x.textContent});
+  t.querySelectorAll('tbody tr').forEach(function(r){[].forEach.call(r.children,function(c,i){c.setAttribute('data-l',h[i]||'')})});
+});
+</script>
 </body></html>"""
 
 
 @app.get("/")
 def home():
-    paper, psum = paper_table()
-    return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, busy=running())
+    paper, psum, acct = paper_table()
+    return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running())
 
 
 @app.post("/run")

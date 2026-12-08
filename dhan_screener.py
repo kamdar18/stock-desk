@@ -455,6 +455,47 @@ def verdict(row):
 # ---------------- SCAN ----------------
 # ---------------- RIT G2 live: tutela majboot stock no reversal ----------------
 PAPER_FILE = Path("paper_g2.csv")
+PAPER_START = float(os.getenv("PAPER_START", 100000))   # virtual balance
+PAPER_RISK_PCT = 1.0        # dar trade ma khata na 1% jokham
+PAPER_MAX_POS_PCT = 20.0    # ek stock ma max 20% khatu
+PAPER_MAX_OPEN = 5          # ek sathe max 5 trade
+PAPER_COST_PCT = 0.15       # dar baju kharcho (brokerage+STT+charges)
+PAPER_COLS = ["Date", "Symbol", "Entry", "SL", "Target", "Qty", "Invested", "Status", "ExitDate", "Exit", "PnL", "Days"]
+
+
+def paper_load():
+    if not PAPER_FILE.exists():
+        return pd.DataFrame(columns=PAPER_COLS)
+    df = pd.read_csv(PAPER_FILE, dtype=str).fillna("")
+    for c in PAPER_COLS:
+        if c not in df:
+            df[c] = ""
+    return df[PAPER_COLS]
+
+
+def paper_account(df=None):
+    """Virtual khatu: cash, rokan, chalu kimat, kul kimat (equity)."""
+    df = paper_load() if df is None else df
+    num = lambda c: pd.to_numeric(df[c], errors="coerce").fillna(0)
+    entry, qty, pnl = num("Entry"), num("Qty"), num("PnL")
+    exitp = pd.to_numeric(df["Exit"], errors="coerce")
+    op = df["Status"] == "OPEN"
+    invested = float((entry * qty)[op].sum())
+    buy_cost = float((entry * qty * PAPER_COST_PCT / 100)[op].sum())
+    mv = float((exitp.fillna(entry) * qty)[op].sum())
+    realised = float(pnl[~op].sum())
+    cash = PAPER_START + realised - invested - buy_cost
+    return {"start": PAPER_START, "cash": cash, "invested": invested, "market_value": mv,
+            "equity": cash + mv, "realised": realised, "open": int(op.sum())}
+
+
+def paper_qty(entry, sl, acct):
+    r = entry - sl
+    if r <= 0 or entry <= 0:
+        return 0
+    eq = acct["equity"]
+    return max(0, min(math.floor(eq * PAPER_RISK_PCT / 100 / r), math.floor(eq * PAPER_MAX_POS_PCT / 100 / entry),
+                      math.floor(acct["cash"] / (entry * (1 + PAPER_COST_PCT / 100)))))
 
 
 def reversal_today(d):
@@ -496,6 +537,8 @@ def scan_reversal(ind, cnt, tot, a):
         print("  Aaje koi G2 signal ke najik no stock nathi. Rah juo.")
         return []
     print(f"  {len(hits)} stock malya — company ane news tapasu chu...")
+    acct = paper_account()
+    print(f"  Virtual khatu: kul Rs {acct['equity']:,.0f} | cash Rs {acct['cash']:,.0f} | chalu trade {acct['open']}/{PAPER_MAX_OPEN}")
     for h in hits:
         h.update(fundamentals(h["Symbol"]))
         nw = news_check(h["Symbol"])
@@ -509,7 +552,9 @@ def scan_reversal(ind, cnt, tot, a):
             h["V"] = "BUY"; h["Why"] = "chart signal + company 70+ + news OK"
         else:
             h["V"] = "WATCH"; h["Why"] = "signal ni najik — alert muko" if not h["Signal"] else "market nabdu — rah juo"
-        q = size(h["Entry"], h["SL"], a.risk_amt, a.capital)
+        q = paper_qty(h["Entry"], h["SL"], acct)
+        if h["V"] == "BUY" and (q < 1 or acct["open"] >= PAPER_MAX_OPEN):
+            h["V"] = "WATCH"; h["Why"] = "virtual khata ma jagya/cash nathi"
         h.update(Qty=q, LossRs=round(q * (h["Entry"] - h["SL"])), ProfitRs=round(2 * q * (h["Entry"] - h["SL"])))
         time.sleep(0.3)
     for v, title in [("BUY", "G2 BUY"), ("WATCH", "G2 WATCH — ALERT muko"), ("AVOID", "G2 AVOID")]:
@@ -559,18 +604,30 @@ def save_report(rep):
 
 
 def paper_add(buys):
-    """G2 BUY signal ne paper trade tarike lakhe (sachha paisa nahi)."""
-    cols = ["Date", "Symbol", "Entry", "SL", "Target", "Qty", "Status", "ExitDate", "Exit", "PnL", "Days"]
-    df = pd.read_csv(PAPER_FILE, dtype=str) if PAPER_FILE.exists() else pd.DataFrame(columns=cols)
-    openset = set(df.loc[df.Status == "OPEN", "Symbol"])
+    """G2 BUY ne virtual khata (Rs 1 lakh) ma kharidi tarike lakhe — qty khata pramane."""
+    df = paper_load()
     today = str(date.today())
-    new = [{"Date": today, "Symbol": h["Symbol"], "Entry": h["Entry"], "SL": h["SL"], "Target": h["Target"],
-            "Qty": max(h["Qty"], 1), "Status": "OPEN", "ExitDate": "", "Exit": "", "PnL": "", "Days": 0}
-           for h in buys if h["Symbol"] not in openset]
-    if new:
-        df = pd.concat([df, pd.DataFrame(new)], ignore_index=True)
+    added = []
+    for h in buys:
+        if ((df.Status == "OPEN") & (df.Symbol == h["Symbol"])).any():
+            continue
+        acct = paper_account(df)
+        if acct["open"] >= PAPER_MAX_OPEN:
+            print(f"  {h['Symbol']}: {PAPER_MAX_OPEN} trade chalu che — navo nahi.")
+            continue
+        q = paper_qty(h["Entry"], h["SL"], acct)
+        if q < 1:
+            print(f"  {h['Symbol']}: virtual khata ma puratu cash nathi.")
+            continue
+        row = {"Date": today, "Symbol": h["Symbol"], "Entry": h["Entry"], "SL": h["SL"], "Target": h["Target"],
+               "Qty": q, "Invested": round(q * h["Entry"], 2), "Status": "OPEN", "ExitDate": "", "Exit": "", "PnL": "", "Days": 0}
+        df = pd.concat([df, pd.DataFrame([row]).astype(str)], ignore_index=True)
+        added.append(f"{h['Symbol']} x{q} (Rs {q * h['Entry']:,.0f})")
+    if added:
         df.to_csv(PAPER_FILE, index=False)
-        print(f"\n  Paper trading ma umeryu: {', '.join(n['Symbol'] for n in new)}  ({PAPER_FILE})")
+        acct = paper_account(df)
+        print(f"\n  Paper trading ma kharidyu: {', '.join(added)}")
+        print(f"  Virtual khatu: kul Rs {acct['equity']:,.0f} | cash baki Rs {acct['cash']:,.0f}")
 
 
 def cmd_paper(a):
@@ -579,7 +636,7 @@ def cmd_paper(a):
         print("Haju koi paper trade nathi. Roj scan chalavo — G2 BUY aavshe tyare aapoaap umerashe."); return
     init_universe()
     dhan, ids = connect(), security_ids()
-    df = pd.read_csv(PAPER_FILE, dtype=str).fillna("")
+    df = paper_load()
     for c in ("Entry", "SL", "Target", "Qty"):
         df[c] = pd.to_numeric(df[c])
     for i, r in df[df.Status == "OPEN"].iterrows():
@@ -598,15 +655,18 @@ def cmd_paper(a):
             elif held >= MAX_HOLD:
                 px, st = x.Close, "TIME"
             if st:
+                net = (px - r.Entry) * r.Qty - PAPER_COST_PCT / 100 * (r.Entry + px) * r.Qty
                 df.loc[i, ["Status", "ExitDate", "Exit", "PnL", "Days"]] = [st, str(dt.date()), str(round(px, 2)),
-                                                                             str(round((px - r.Entry) * r.Qty)), str(held)]
+                                                                             str(round(net)), str(held)]
                 closed = True
                 break
         if not closed:
             last = float(c.Close.iloc[-1]) if len(c) else r.Entry
             df.loc[i, ["Exit", "PnL", "Days"]] = [str(round(last, 2)), str(round((last - r.Entry) * r.Qty)), str(held)]
         time.sleep(0.3)
+    df = df.astype(str)
     df.to_csv(PAPER_FILE, index=False)
+    acct = paper_account(df)
     df["PnL"] = pd.to_numeric(df["PnL"], errors="coerce").fillna(0)
     print("\n================ G2 PAPER TRADING ================")
     print(df[["Date", "Symbol", "Entry", "SL", "Target", "Qty", "Status", "Exit", "PnL", "Days"]].to_string(index=False))
@@ -617,6 +677,8 @@ def cmd_paper(a):
               f"nafo/nuksan Rs {cl.PnL.sum():+,.0f}")
     op = df[df.Status == "OPEN"]
     print(f"Chalu trade {len(op)} | haal no nafo/nuksan Rs {op.PnL.sum():+,.0f}  (OPEN ma 'Exit' = aaj no bhav)")
+    print(f"\nVIRTUAL KHATU: sharuaat Rs {acct['start']:,.0f} -> aaje Rs {acct['equity']:,.0f} "
+          f"({(acct['equity'] / acct['start'] - 1) * 100:+.2f}%) | cash Rs {acct['cash']:,.0f} | rokan Rs {acct['invested']:,.0f}")
     print("Lakshya: 2 mahina pachhi profit factor 1.3+ hoy to j sachha paisa vicharva.")
 
 
@@ -656,7 +718,7 @@ def cmd_scan(a):
            "sectors": [[k, float(v), k in top] for k, v in srow.items()],
            "g2": [{k: v for k, v in h.items() if k != "Heads"} | {"Heads": [[str(d or ""), t] for d, t in h.get("Heads", [])[:2]]}
                   for h in g2],
-           "breakout": []}
+           "breakout": [], "account": paper_account()}
     save_report(rep)
 
     print("\n\n######## RIT B: Breakout (backtest ma FAIL — fakt jankari mate, aana par trade nahi) ########")
