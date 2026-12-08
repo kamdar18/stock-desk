@@ -156,7 +156,8 @@ def log():
 
 TOKEN_PAGE = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dhan token</title>
 <body style="font:16px system-ui;max-width:560px;margin:30px auto;padding:0 16px">
-<h2>Dhan token badlo</h2><p>web.dhan.co → My Profile → "Access DhanHQ APIs" mathi navo token banavi ahiya nakho.
+<h2>Dhan token badlo</h2><p><b>Server par Nivesh chalu hoy to token dar 30 minute aapoaap aave che — kai karvanu nathi.</b>
+Nivesh na hoy tyare j: web.dhan.co → My Profile → "Access DhanHQ APIs" mathi navo token banavi ahiya nakho.
 Chhello badlav: {{ when }}</p>{% if ok %}<p style="color:green">Token save thayo.</p>{% endif %}
 <form method="post"><p><label>Client ID<br><input name="cid" value="{{ cid }}" style="width:100%;padding:10px;font-size:16px"></label></p>
 <p><label>Navo Access Token<br><textarea name="tok" rows="4" style="width:100%;padding:10px;font-size:14px" required></textarea></label></p>

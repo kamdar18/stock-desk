@@ -21,21 +21,31 @@ id stock >/dev/null 2>&1 || useradd -r -m -d /home/stock -s /usr/sbin/nologin st
 $APP/venv/bin/pip install -q --upgrade pip
 $APP/venv/bin/pip install -q dhanhq pandas numpy feedparser yfinance requests flask gunicorn
 
-echo "== 3/6 Dhan token ane website password =="
+echo "== 3/6 Website password ane Dhan token =="
+$APP/venv/bin/pip install -q cryptography
 mkdir -p /etc/stockdesk
-if [ ! -s /etc/stockdesk/env ]; then
-  read -p "Dhan Client ID: " CID
-  read -s -p "Dhan Access Token (paste karo, dekhashe nahi): " TOK; echo
+touch /etc/stockdesk/env && chmod 600 /etc/stockdesk/env
+if ! grep -q '^WEB_PASS_HASH=' /etc/stockdesk/env; then
   read -p "Website username: " WU
   while true; do
     read -s -p "Website password (8+ akshar): " WP; echo
     [ ${#WP} -ge 8 ] && break; echo "Ochhama ochha 8 akshar."
   done
   HASH=$($APP/venv/bin/python -c "import sys;from werkzeug.security import generate_password_hash as g;print(g(sys.argv[1]))" "$WP")
-  printf "DHAN_CLIENT_ID=%s\nDHAN_ACCESS_TOKEN=%s\nWEB_USER=%s\nWEB_PASS_HASH=%s\nTOKEN_UPDATED=%s\n" \
-    "$CID" "$TOK" "$WU" "$HASH" "$(date '+%Y-%m-%d %H:%M')" > /etc/stockdesk/env
+  printf "WEB_USER=%s\nWEB_PASS_HASH=%s\n" "$WU" "$HASH" >> /etc/stockdesk/env
 else
-  echo "Juno token/password che — e j rakhu chu."
+  echo "Website password pehle thi che."
+fi
+id stock >/dev/null 2>&1 && chown stock:stock /etc/stockdesk/env
+if $APP/venv/bin/python $APP/nivesh_sync.py; then
+  echo "Dhan token Nivesh mathi aapoaap malyu — paste karvani jarur nathi."
+  echo "*/30 * * * * root $APP/venv/bin/python $APP/nivesh_sync.py >/dev/null 2>&1" > /etc/cron.d/stockdesk-token
+  chmod 644 /etc/cron.d/stockdesk-token
+elif ! grep -q '^DHAN_ACCESS_TOKEN=.' /etc/stockdesk/env; then
+  echo "Nivesh na malyu — token haath thi nakho (pachhi website na 'Dhan token' page thi badli shakay)."
+  read -p "Dhan Client ID: " CID
+  read -s -p "Dhan Access Token: " TOK; echo
+  printf "DHAN_CLIENT_ID=%s\nDHAN_ACCESS_TOKEN=%s\nTOKEN_UPDATED=%s\n" "$CID" "$TOK" "$(date '+%Y-%m-%d %H:%M')" >> /etc/stockdesk/env
 fi
 sed -i 's/\r$//' $APP/run_daily.sh
 chmod +x $APP/run_daily.sh
