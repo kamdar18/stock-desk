@@ -440,13 +440,15 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   if(!syms.length){if(ind)ind.style.display='none';return}
   var fmt=function(n){return '₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2})};
   var last={};
+  var isOpen=true;
   function paint(p){
     cells.forEach(function(c){
       var q=p[c.dataset.sym]; if(!q)return;
+      if(!isOpen&&q.chg===0)q.chg=null;
       var chg=q.chg==null?'':'<span class="sub '+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'% today</span>';
       if(c.dataset.kind==='watch'){
         var a=parseFloat(c.dataset.alert),gap=(a/q.ltp-1)*100;
-        var t=q.ltp>=a?'<span class="trig">ABOVE ALERT</span>':'<span class="sub dim">'+gap.toFixed(1)+'% to alert</span>';
+        var t=q.ltp>=a?'<span class="trig">ABOVE ALERT · CONFIRM AT CLOSE</span>':'<span class="sub dim">'+gap.toFixed(1)+'% to alert</span>';
         c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span>'+chg+t;
       }else if(c.dataset.kind==='card'){
         c.innerHTML='<span class="dim">Now </span><b class="num">'+fmt(q.ltp)+'</b> '+(q.chg==null?'':'<span class="'+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'%</span>');
@@ -462,7 +464,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   function load(){
     fetch('/api/prices?s='+encodeURIComponent(syms.join(',')),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
       if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';dot.className='ldot';return}
-      paint(j.prices||{});
+      isOpen=!!j.open; paint(j.prices||{});
       txt.textContent=(j.open?'Live · ':'Market closed · ')+j.time; dot.className='ldot'+(j.open?' on':'');
       setTimeout(load, j.open?15000:300000);
     }).catch(function(){txt.textContent='Prices offline';setTimeout(load,60000)});
