@@ -1,14 +1,15 @@
 """StockDesk website — G2 reversal scan + paper trades, behind HTTP Basic login."""
 import json
 import re
+import secrets
 import subprocess
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
-from flask import Flask, Response, redirect, render_template_string, request
+from flask import Flask, Response, redirect, render_template_string, request, session
 from werkzeug.security import check_password_hash
 
 APP_DIR = Path(__file__).resolve().parent
@@ -35,13 +36,65 @@ def write_env(d):
     ENV_FILE.chmod(0o600)
 
 
-@app.before_request
-def login():
+def _secret():
     e = read_env()
-    a = request.authorization
-    if not a or a.username != e.get("WEB_USER") or not check_password_hash(e.get("WEB_PASS_HASH", ""), a.password or ""):
+    if not e.get("SECRET_KEY"):
+        e["SECRET_KEY"] = secrets.token_hex(32)
+        try:
+            write_env(e)
+        except OSError:
+            pass
+    return e["SECRET_KEY"]
+
+
+app.secret_key = _secret()
+app.permanent_session_lifetime = timedelta(days=30)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+
+
+@app.before_request
+def login_required():
+    if request.path in ("/login", "/favicon.ico") or session.get("ok"):
+        return None
+    if request.path.startswith("/api/"):
+        return {"error": "login"}, 401
+    return redirect("/login")
+
+
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · StockDesk</title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<style>{{ css|safe }} .box{max-width:380px;margin:12vh auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:28px}
+input{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:12px;font:16px Inter,sans-serif;margin-top:6px}
+label{display:block;margin-top:14px;font-size:13px;color:var(--mut)} .err{color:var(--neg);font-size:13px;margin-top:10px}
+.logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,var(--acc),var(--acc2));display:grid;place-items:center;font-weight:800;font-size:20px;margin-bottom:14px}
+.chk{display:flex;gap:8px;align-items:center;margin-top:14px;font-size:13px;color:var(--mut)} .chk input{width:auto;margin:0}</style></head>
+<body><div class="box"><div class="logo">S</div><h2 style="margin:0">StockDesk</h2><p class="mut" style="margin:4px 0 0">G2 Reversal Screener · sign in</p>
+<form method="post"><label>Username<input name="u" autocomplete="username" autocapitalize="none" required></label>
+<label>Password<input name="p" type="password" autocomplete="current-password" required></label>
+<label class="chk"><input type="checkbox" name="r" checked> Keep me signed in for 30 days</label>
+{% if err %}<div class="err">Wrong username or password.</div>{% endif %}
+<button class="btn primary" style="width:100%;justify-content:center;margin-top:18px">Sign in</button></form></div></body></html>"""
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    err = False
+    if request.method == "POST":
+        e = read_env()
+        if request.form.get("u", "").strip() == e.get("WEB_USER") and check_password_hash(e.get("WEB_PASS_HASH", ""), request.form.get("p", "")):
+            session.clear()
+            session["ok"] = True
+            session.permanent = bool(request.form.get("r"))
+            return redirect("/")
         time.sleep(1)
-        return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="StockDesk"'})
+        err = True
+    return render_template_string(LOGIN_PAGE, css=BASE_CSS, err=err)
+
+
+@app.get("/logout")
+def logout():
+    session.clear()
+    return redirect("/login")
 
 
 def running():
@@ -320,7 +373,7 @@ summary{cursor:pointer;padding:12px 0;font-weight:600}
 footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-size:12px}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
- .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
+ .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
  .stamp{display:none}.mstamp{display:block!important}.live-ind{grid-column:1/-1;order:9;justify-content:flex-end}
  main{padding-top:14px}
  .kpis{grid-template-columns:1fr 1fr;gap:10px}.kpis.top .kpi:last-child{grid-column:1/-1}.kpi{padding:13px}.kpi .v{font-size:21px}.kpi.regime{grid-column:1/-1}
@@ -346,7 +399,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   <div class="stamp">{% if rep %}Last scan {{ rep.time }}<br>Market data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
   <form method="post" action="/run" style="margin:0">{% if busy %}<button class="btn primary" disabled><span class="spin"></span>Scanning…</button>
   {% else %}<button class="btn primary">Run scan</button>{% endif %}</form>
-  <a class="btn" href="/log">Logs</a><a class="btn" href="/token">Token</a>
+  <a class="btn" href="/log">Logs</a><a class="btn" href="/token">Token</a><a class="btn" href="/logout" title="Sign out">⎋</a>
  </div></div></header>
 <main class="wrap">
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
@@ -440,7 +493,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   if(!syms.length){if(ind)ind.style.display='none';return}
   var fmt=function(n){return '₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2})};
   var last={};
-  var isOpen=true;
+  var isOpen=true,T=null;
+  function later(ms){clearTimeout(T);T=setTimeout(load,ms)}
   function paint(p){
     cells.forEach(function(c){
       var q=p[c.dataset.sym]; if(!q)return;
@@ -462,14 +516,16 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
     Object.keys(p).forEach(function(k){if(p[k]&&p[k].ltp)last[k]=p[k].ltp});
   }
   function load(){
-    fetch('/api/prices?s='+encodeURIComponent(syms.join(',')),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
+    fetch('/api/prices?s='+encodeURIComponent(syms.join(',')),{credentials:'same-origin'}).then(function(r){
+      if(r.status===401){txt.textContent='Signed out — reload';dot.className='ldot';throw 'auth'}return r.json()}).then(function(j){
       if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';dot.className='ldot';return}
       isOpen=!!j.open; paint(j.prices||{});
       txt.textContent=(j.open?'Live · ':'Market closed · ')+j.time; dot.className='ldot'+(j.open?' on':'');
-      setTimeout(load, j.open?15000:300000);
-    }).catch(function(){txt.textContent='Prices offline';setTimeout(load,60000)});
+      later(j.open?15000:300000);
+    }).catch(function(e){if(e==='auth')return;txt.textContent='Reconnecting…';dot.className='ldot';later(20000)});
   }
   load();
+  document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
 })();
 (function(){
   var shown={{ (rep.time if rep else '')|tojson }}, busy={{ 'true' if busy else 'false' }};
