@@ -15,6 +15,7 @@ Commands (scan 3:30 pachhi chalavo):
   python dhan_screener.py backtest --compare       # chart niyam no 5 rit no backtest (500 stock)
   python dhan_screener.py backtest2 --years 5      # G: tutela majboot stock no reversal, H: Nifty ETF dip
   python dhan_screener.py backtest3 --years 5      # G2 na dhila vikalp (vadhu trade?) PASS/FAIL
+  python dhan_screener.py backtest4 --years 5      # B rasto: strong sector leader pullback PASS/FAIL
   python dhan_screener.py buy --symbol KOTAKBANK   # super order (YES pachhi j)
   python dhan_screener.py monitor                  # open trades
   --high 52w  : "high najik" 3 varas ne badle 52 week high thi (scan/check/backtest ma)
@@ -169,6 +170,133 @@ def ltp(dhan, sec_ids):
         out.update({str(k): v.get("last_price") for k, v in data.items()})
         time.sleep(1)
     return out
+
+
+# ---------------- BACKTEST 4: Strong sector na leader ma pullback (P) ----------------
+def run_pullback(ind, mkt, secf, risk_amt, capital, allowed=None, leaders_only=False):
+    """P: majboot bajar + top 5 sector + leader stock (3 mahina RS > 0, 52w high thi 15% ni andar,
+    50 DMA upar ane vadhti) 20 EMA sudhi pachho aave (chhella 3 din ma low <= EMA20 x 1.01),
+    pachhi aaje gai kaal na high upar lilo bandh. SL: 5 din no low. Target 1:2. Max 40 din."""
+    idx = mkt.index
+    P, R3 = {}, {}
+    for s, d in ind.items():
+        x = d.reindex(idx)
+        c = x.Close
+        e20 = c.ewm(span=20, adjust=False).mean()
+        m50 = c.rolling(50).mean()
+        P[s] = {"O": x.Open.to_numpy(float), "H": x.High.to_numpy(float), "L": x.Low.to_numpy(float),
+                "C": c.to_numpy(float), "e20": e20.to_numpy(float), "m50": m50.to_numpy(float),
+                "m50o": m50.shift(10).to_numpy(float),
+                "hi": x.High.rolling(252, min_periods=200).max().to_numpy(float),
+                "touch": (x.Low <= e20 * 1.01).rolling(3).max().to_numpy(float),
+                "ph": x.High.shift(1).to_numpy(float), "sl5": x.Low.rolling(5).min().to_numpy(float),
+                "rs3": x.rs3.to_numpy(float), "rs1": x.rs1.to_numpy(float)}
+        R3[s] = x.rs3
+    mcount, mtotal = mkt["count"].to_numpy(), mkt["total"].to_numpy()
+    secf = secf.reindex(idx)
+    tops = {t: set(row.dropna().sort_values(ascending=False).index[:TOP_SECTORS]) for t, row in secf.iterrows()}
+    lead_rank = None
+    if leaders_only:
+        r3 = pd.DataFrame(R3)
+        lead_rank = r3.T.groupby(lambda s: SECTOR_OF[s]).rank(ascending=False).T.to_numpy()
+        cols = {s: k for k, s in enumerate(r3.columns)}
+    open_pos, pending, trades = {}, [], []
+    for i in range(WARMUP, len(idx)):
+        t = idx[i]
+        for sig in pending:
+            o = P[sig["sym"]]["O"][i]
+            if np.isnan(o) or o <= sig["sl"]:
+                continue
+            q = size(o, sig["sl"], risk_amt, capital)
+            if q >= 1:
+                open_pos[sig["sym"]] = dict(sig, entry=o, tgt=o + 2 * (o - sig["sl"]), qty=q, edate=t, held=0)
+        pending = []
+        for s, p in list(open_pos.items()):
+            x = P[s]
+            o, h, l, c = x["O"][i], x["H"][i], x["L"][i], x["C"][i]
+            if np.isnan(c):
+                continue
+            px = reason = None
+            if l <= p["sl"]:
+                px, reason = min(o, p["sl"]), "SL"
+            elif h >= p["tgt"]:
+                px, reason = max(o, p["tgt"]), "Target"
+            else:
+                p["held"] += 1
+                if p["held"] >= MAX_HOLD:
+                    px, reason = c, "Time"
+            if reason:
+                pnl = (px - p["entry"]) * p["qty"] - COST_PCT / 100 * (p["entry"] + px) * p["qty"]
+                trades.append({"Symbol": s, "Sector": SECTOR_OF.get(s, ""), "EntryDate": p["edate"].date(),
+                               "Entry": round(p["entry"], 2), "SL": round(p["sl"], 2), "ExitDate": t.date(),
+                               "Exit": round(px, 2), "Reason": reason, "Days": p["held"], "Qty": p["qty"],
+                               "PnL": round(pnl), "R": round(pnl / ((p["entry"] - p["sl"]) * p["qty"]), 2)})
+                del open_pos[s]
+        if mcount[i] < mtotal[i] - 1 or i == len(idx) - 1:
+            continue
+        slots = MAX_OPEN - len(open_pos)
+        if slots <= 0:
+            continue
+        top = tops.get(t, set())
+        cands = []
+        for s, x in P.items():
+            if s in open_pos or SECTOR_OF.get(s) not in top:
+                continue
+            if allowed is not None and s not in allowed:
+                continue
+            if lead_rank is not None and not (lead_rank[i, cols[s]] <= 3):
+                continue
+            c, o = x["C"][i], x["O"][i]
+            vals = (c, x["hi"][i], x["m50"][i], x["m50o"][i], x["rs3"][i], x["ph"][i], x["sl5"][i], x["touch"][i])
+            if any(np.isnan(v) for v in vals) or c < MIN_PRICE:
+                continue
+            if not (x["rs3"][i] > 0 and c >= 0.85 * x["hi"][i] and c > x["m50"][i] > x["m50o"][i]):
+                continue
+            if not (x["touch"][i] == 1 and c > x["ph"][i] and c > o and c > x["e20"][i]):
+                continue
+            sl = x["sl5"][i] * 0.995
+            if (c - sl) / c * 100 > MAX_RISK_PCT:
+                continue
+            cands.append({"sym": s, "sl": sl, "rs": x["rs3"][i]})
+        pending = sorted(cands, key=lambda z: -z["rs"])[:slots]
+    return pd.DataFrame(trades)
+
+
+def cmd_backtest4(a):
+    """B rasto: strong sector na leader stock ma pullback par kharidi. PASS niyam pehle thi nakki."""
+    init_universe()
+    dhan, ids = connect(), security_ids()
+    data, nifty = load_all(dhan, ids, int(a.years * 365) + 400)
+    if nifty is None:
+        sys.exit("Nifty data vagar aa backtest nahi chale.")
+    ind, mkt, secf, nclose = prepare(data, nifty)
+    idx = mkt.index
+    tests = {
+        "P1 : Nifty 500, top sector, RS3 > 0": dict(),
+        "P2 : Nifty 100 j": dict(allowed=LARGE_CAPS),
+        "P3 : Nifty 500, sector na top 3 leader": dict(leaders_only=True),
+    }
+    rows = []
+    for name, cfg in tests.items():
+        print(f"  chalavu chu: {name}")
+        tr = run_pullback(ind, mkt, secf, a.risk_amt, a.capital, **cfg)
+        code = name.split(":")[0].strip()
+        if not tr.empty:
+            tr.to_csv(f"backtest_{code}.csv", index=False)
+        sm = summary(tr)
+        h1, h2 = half_pf(tr)
+        yrs = max((idx[-1] - idx[WARMUP]).days / 365, 0.5)
+        last6 = int((pd.to_datetime(tr["EntryDate"]) >= idx[-1] - pd.Timedelta(days=182)).sum()) if not tr.empty else 0
+        ok = (sm.get("Trade", 0) >= 30 and (sm.get("ProfitF") or 0) >= 1.5
+              and h1 is not None and h2 is not None and h1 >= 1.2 and h2 >= 1.2)
+        rows.append({"Rit": name, "Trade": sm.get("Trade", 0), "Varase": round(sm.get("Trade", 0) / yrs, 1),
+                     "Chhella6M": last6, "Jeet%": sm.get("Jeet%"), "ProfitF": sm.get("ProfitF"),
+                     "PF_1st": h1, "PF_2nd": h2, "KulPnL": sm.get("KulPnL"), "Drawdown": sm.get("Drawdown"),
+                     "Result": "PASS" if ok else "FAIL"})
+    print("\n================ BACKTEST 4: Strong sector leader pullback ================")
+    print(pd.DataFrame(rows).to_string(index=False))
+    print("\nPASS niyam (pehle thi nakki): ProfitF >= 1.5, 30+ trade, ANE banne adha samay ma ProfitF >= 1.2.")
+    print("Dar rit na trade: backtest_P1.csv, backtest_P2.csv, backtest_P3.csv")
 
 
 def load_all(dhan, ids, days):
@@ -1263,6 +1391,11 @@ def main():
     b3.add_argument("--risk-amt", type=float, default=500)
     b3.add_argument("--years", type=float, default=5)
     b3.add_argument("--high", choices=["all", "52w"], default="all")
+    b4 = sub.add_parser("backtest4")
+    b4.add_argument("--capital", type=float, default=20000)
+    b4.add_argument("--risk-amt", type=float, default=500)
+    b4.add_argument("--years", type=float, default=5)
+    b4.add_argument("--high", choices=["all", "52w"], default="all")
     b2 = sub.add_parser("backtest2")
     b2.add_argument("--capital", type=float, default=20000)
     b2.add_argument("--risk-amt", type=float, default=500)
@@ -1277,7 +1410,7 @@ def main():
     if getattr(a, "high", "all") == "52w":
         HIGH_WIN = 252
         print("High niyam: 52 week high")
-    {"scan": cmd_scan, "paper": cmd_paper, "check": cmd_check, "backtest": cmd_backtest, "backtest2": cmd_backtest2, "backtest3": cmd_backtest3, "buy": cmd_buy, "monitor": cmd_monitor}[a.cmd](a)
+    {"scan": cmd_scan, "paper": cmd_paper, "check": cmd_check, "backtest": cmd_backtest, "backtest2": cmd_backtest2, "backtest3": cmd_backtest3, "backtest4": cmd_backtest4, "buy": cmd_buy, "monitor": cmd_monitor}[a.cmd](a)
 
 
 if __name__ == "__main__":
