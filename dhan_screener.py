@@ -14,6 +14,7 @@ Commands (scan 3:30 pachhi chalavo):
   python dhan_screener.py check GALAXYSURF         # ek stock ni puri report + chhella 60 din na signal
   python dhan_screener.py backtest --compare       # chart niyam no 5 rit no backtest (500 stock)
   python dhan_screener.py backtest2 --years 5      # G: tutela majboot stock no reversal, H: Nifty ETF dip
+  python dhan_screener.py backtest3 --years 5      # G2 na dhila vikalp (vadhu trade?) PASS/FAIL
   python dhan_screener.py buy --symbol KOTAKBANK   # super order (YES pachhi j)
   python dhan_screener.py monitor                  # open trades
   --high 52w  : "high najik" 3 varas ne badle 52 week high thi (scan/check/backtest ma)
@@ -949,7 +950,7 @@ def run_backtest(ind, mkt, secf, risk_amt, capital, exit="fixed", rr=2.0, max_da
 
 
 # ---------------- BACKTEST 2: Reversal (G) ane Nifty ETF dip (H) ----------------
-def run_reversal(ind, mkt, risk_amt, capital, only_low=False):
+def run_reversal(ind, mkt, risk_amt, capital, only_low=False, vol_min=2.0, dd_lo=-0.35, dd_hi=-0.15, allowed=None):
     """G: tutela stock no volume sathe uchhalo.
     Signal: 52 week high thi 15-35% niche, aaje 10 din na high upar bandh, 2x volume, lilo candle.
     SL: 10 din no low. Target 1:2. Max 40 din."""
@@ -1003,11 +1004,13 @@ def run_reversal(ind, mkt, risk_amt, capital, only_low=False):
         for s, x in P.items():
             if s in open_pos or (only_low and s not in LARGE_CAPS):
                 continue
+            if allowed is not None and not allowed.get(s, np.zeros(len(idx), bool))[i]:
+                continue
             c, o = x["C"][i], x["O"][i]
             if np.isnan(c) or np.isnan(x["hi"][i]) or np.isnan(x["hh10"][i]) or c < MIN_PRICE:
                 continue
             dd = c / x["hi"][i] - 1
-            if not (-0.35 <= dd <= -0.15 and c > x["hh10"][i] and x["vx"][i] >= 2 and c > o):
+            if not (dd_lo <= dd <= dd_hi and c > x["hh10"][i] and x["vx"][i] >= vol_min and c > o):
                 continue
             sl = x["sl"][i] * 0.995
             if (c - sl) / c * 100 > 10:
@@ -1052,6 +1055,69 @@ def run_etf(nifty, capital, mode, start_i):
         if pos is None and not pend and C[i] / hi60[i] - 1 <= -0.05:
             pend = True
     return pd.DataFrame(trades)
+
+
+def liquid_mask(data, idx, top_n):
+    """Dar divase sauthi vadhu vepar (bhav x volume, 60 din median) vala top N stock. Bhavishya no data nahi."""
+    tv = pd.DataFrame({s: (d["Close"] * d["Volume"]).reindex(idx).rolling(60, min_periods=40).median()
+                       for s, d in data.items()})
+    rank = tv.rank(axis=1, ascending=False)
+    return {s: (rank[s] <= top_n).fillna(False).to_numpy() for s in tv.columns}
+
+
+def half_pf(tr):
+    if tr.empty:
+        return None, None
+    tr = tr.sort_values("EntryDate")
+    mid = tr["EntryDate"].iloc[0] + (tr["EntryDate"].iloc[-1] - tr["EntryDate"].iloc[0]) / 2
+    out = []
+    for part in (tr[tr.EntryDate <= mid], tr[tr.EntryDate > mid]):
+        w, l = part[part.PnL > 0].PnL.sum(), abs(part[part.PnL <= 0].PnL.sum())
+        out.append(round(w / l, 2) if l else (float("inf") if w else None))
+    return out
+
+
+def cmd_backtest3(a):
+    """G2 na dhila vikalp: vadhu trade male che ke nahi, ane nafo rahe che ke nahi."""
+    init_universe()
+    dhan, ids = connect(), security_ids()
+    data, nifty = load_all(dhan, ids, int(a.years * 365) + 400)
+    if nifty is None:
+        sys.exit("Nifty data vagar aa backtest nahi chale.")
+    ind, mkt, secf, nclose = prepare(data, nifty)
+    idx = mkt.index
+    print("Liquidity yaadi banavu chu (top 200 vepar vala stock, roj na hisaabe)...")
+    top200 = liquid_mask({s: data[s] for s in ind}, idx, 200)
+    tests = {
+        "G2  : Nifty 100, vol 2x, dip 15-35% (haal)": dict(only_low=True),
+        "G3a : Nifty 100, vol 1.5x":                   dict(only_low=True, vol_min=1.5),
+        "G3b : Top 200 liquid, vol 2x":                dict(allowed=top200),
+        "G3c : Top 200 liquid, vol 1.5x":              dict(allowed=top200, vol_min=1.5),
+        "G3d : Nifty 100, vol 2x, dip 10-35%":         dict(only_low=True, dd_hi=-0.10),
+        "G3e : Top 200, vol 1.5x, dip 10-35%":         dict(allowed=top200, vol_min=1.5, dd_hi=-0.10),
+    }
+    rows = []
+    for name, cfg in tests.items():
+        print(f"  chalavu chu: {name}")
+        tr = run_reversal(ind, mkt, a.risk_amt, a.capital, **cfg)
+        code = name.split(":")[0].strip()
+        if not tr.empty:
+            tr.to_csv(f"backtest_{code}.csv", index=False)
+        sm = summary(tr)
+        h1, h2 = half_pf(tr)
+        yrs = max((idx[-1] - idx[WARMUP]).days / 365, 0.5)
+        last6 = int((pd.to_datetime(tr["EntryDate"]) >= idx[-1] - pd.Timedelta(days=182)).sum()) if not tr.empty else 0
+        ok = (sm.get("Trade", 0) >= 30 and (sm.get("ProfitF") or 0) >= 1.5
+              and h1 is not None and h2 is not None and h1 >= 1.2 and h2 >= 1.2)
+        rows.append({"Rit": name, "Trade": sm.get("Trade", 0), "Varase": round(sm.get("Trade", 0) / yrs, 1),
+                     "Chhella6M": last6, "Jeet%": sm.get("Jeet%"), "ProfitF": sm.get("ProfitF"),
+                     "PF_1st": h1, "PF_2nd": h2, "KulPnL": sm.get("KulPnL"), "Drawdown": sm.get("Drawdown"),
+                     "Result": "PASS" if ok else "FAIL"})
+    print("\n================ BACKTEST 3: G2 na dhila vikalp ================")
+    print(pd.DataFrame(rows).to_string(index=False))
+    print("\nPASS niyam (pehle thi nakki): ProfitF >= 1.5, 30+ trade, ANE banne adha samay ma ProfitF >= 1.2.")
+    print("Varase = saraasari trade varase. Chhella6M = chhella 6 mahina ma trade (haal ni bajar ma ketla male).")
+    print("Dar rit na trade: backtest_G2.csv, backtest_G3a.csv ... backtest_G3e.csv")
 
 
 def cmd_backtest2(a):
@@ -1192,6 +1258,11 @@ def main():
         if name == "buy":
             p.add_argument("--symbol", required=True)
             p.add_argument("--price", type=float)
+    b3 = sub.add_parser("backtest3")
+    b3.add_argument("--capital", type=float, default=20000)
+    b3.add_argument("--risk-amt", type=float, default=500)
+    b3.add_argument("--years", type=float, default=5)
+    b3.add_argument("--high", choices=["all", "52w"], default="all")
     b2 = sub.add_parser("backtest2")
     b2.add_argument("--capital", type=float, default=20000)
     b2.add_argument("--risk-amt", type=float, default=500)
@@ -1206,7 +1277,7 @@ def main():
     if getattr(a, "high", "all") == "52w":
         HIGH_WIN = 252
         print("High niyam: 52 week high")
-    {"scan": cmd_scan, "paper": cmd_paper, "check": cmd_check, "backtest": cmd_backtest, "backtest2": cmd_backtest2, "buy": cmd_buy, "monitor": cmd_monitor}[a.cmd](a)
+    {"scan": cmd_scan, "paper": cmd_paper, "check": cmd_check, "backtest": cmd_backtest, "backtest2": cmd_backtest2, "backtest3": cmd_backtest3, "buy": cmd_buy, "monitor": cmd_monitor}[a.cmd](a)
 
 
 if __name__ == "__main__":
