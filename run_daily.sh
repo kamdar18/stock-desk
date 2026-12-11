@@ -16,6 +16,8 @@ export PYTHONIOENCODING=utf-8
   echo "---- 15-day equity swing + options ----"
   ./venv/bin/python swing.py scan
   ./venv/bin/python swing.py paper
+  echo "---- swing backtest (athvadiye ek vaar) ----"
+  ./venv/bin/python swing_backtest.py --if-stale
 } >> logs/daily.log 2>&1
 # log nano rakhvo
 tail -n 5000 logs/daily.log > logs/.tmp && mv logs/.tmp logs/daily.log

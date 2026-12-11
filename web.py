@@ -13,6 +13,7 @@ from flask import Flask, Response, redirect, render_template_string, request, se
 from werkzeug.security import check_password_hash
 
 import swing_rules as R
+import telegram_notify as T
 from dhan_api import DhanData
 
 APP_DIR = Path(__file__).resolve().parent
@@ -207,6 +208,28 @@ def paper_table():
 
 # ---------------- 15-day swing + options (swing.py) ----------------
 VLABEL = {"BUY": ("BUY", "buy"), "BUY_VERIFY": ("BUY · verify", "watch"), "SKIP": ("SKIP", "avoid")}
+
+
+def load_json(name):
+    f = APP_DIR / "reports" / name
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def load_backtest():
+    bt = load_json("swing_backtest.json")
+    if bt and bt.get("curve"):
+        vals = [v for _, v in bt["curve"]]
+        lo, hi = min(vals), max(vals)
+        span = (hi - lo) or 1
+        n = len(vals) - 1 or 1
+        bt["path"] = " ".join(f"{i / n * 600:.1f},{(1 - (v - lo) / span) * 140 + 5:.1f}" for i, v in enumerate(vals))
+        bt["lo"], bt["hi"] = lo, hi
+        base = (1 - (R.CAPITAL - lo) / span) * 140 + 5
+        bt["base_y"] = round(base, 1) if lo <= R.CAPITAL <= hi else None
+    return bt
 
 
 def load_swing():
@@ -485,7 +508,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan in progress — takes 5–8 minutes. New results will be offered here when ready.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -545,6 +568,16 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>
 
 <div class="tab" id="tab-paper">
+{% if wk %}<section><div class="sh"><h2>This week · {{ wk.from }} to {{ wk.to }}</h2><p>Weekly report from {{ wk.time }} · sent to Telegram every Saturday 9 AM</p></div>
+<div class="kpis" style="margin-bottom:12px">
+ <div class="kpi"><div class="l">Equity · week P&amp;L</div><div class="v num {{ 'pos' if wk.equity.week_pnl>=0 else 'neg' }}">{{ wk.equity.week_pnl|inr }}</div><div class="s">{{ wk.equity.closed|length }} closed · {{ wk.equity.wins }} win · {{ wk.equity.opened|length }} opened</div></div>
+ <div class="kpi"><div class="l">Options · week P&amp;L</div><div class="v num {{ 'pos' if wk.options.week_pnl>=0 else 'neg' }}">{{ wk.options.week_pnl|inr }}</div><div class="s">{{ wk.options.closed|length }} closed · {{ wk.options.wins }} win · {{ wk.options.opened|length }} opened</div></div>
+</div>
+{% set wc = wk.equity.closed + wk.options.closed %}{% if wc %}<div class="tbl"><table><thead><tr><th>Trade</th><th>Exit</th><th>Reason</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for t in wc %}<tr><td><b>{{ t.name }}</b></td><td data-l="Exit" class="num mut">{{ t.exit_date }}</td><td data-l="Reason"><span class="pill {{ t.reason }}">{{ t.reason }}</span></td><td data-l="P&amp;L" class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">No paper trade closed this week.</div>{% endif %}
+</section>{% endif %}
+<p class="dim" style="font-size:12.5px;margin:0 0 14px">Telegram alerts: {% if tg_on %}<span class="pos">on</span> · SL, target and watch triggers checked every 5 minutes in market hours{% else %}<span class="neg">off</span> · add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in /etc/stockdesk/env{% endif %}</p>
 {% set e = sp.eq %}
 <section><div class="sh"><h2>Paper · Equity swing</h2><p>Virtual {{ sp.capital|round|int|inr }} · BUY setups enter at the scan close · exit at SL, target or {{ hold_days }} trading days · 0.15% cost per side</p></div>
 <div class="kpis" style="margin-bottom:12px">
@@ -578,6 +611,31 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <td class="r num poptpnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-fid="{{ r.SecurityId }}">{{ r.pnl|round|int|inr }}</td>
 {% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No options paper trades yet.</div>{% endif %}
+</section>
+</div>
+
+<div class="tab" id="tab-backtest">
+<section><div class="sh"><h2>Backtest · Equity swing rules</h2><p>{% if bt %}{{ bt.from }} to {{ bt.to }} · today's Nifty 200 ({{ bt.universe }} stocks) · ₹1 lakh, ₹1,000 risk, max 4 open, 2× target, {{ hold_days }} days · run {{ bt.time }}{% else %}Runs once a week after the 3:45 PM scan{% endif %}</p></div>
+{% if bt %}{% set s = bt.stats %}
+<div class="kpis" style="margin-bottom:12px">
+ <div class="kpi"><div class="l">Total P&amp;L</div><div class="v num {{ 'pos' if s.total_pnl>=0 else 'neg' }}">{{ s.total_pnl|inr }}</div><div class="s">{{ s.return_pct }}% on ₹1 lakh</div></div>
+ <div class="kpi"><div class="l">Trades · win rate</div><div class="v num">{{ s.trades }} · {{ s.win_rate if s.win_rate is not none else '–' }}%</div><div class="s">profit factor {{ s.profit_factor if s.profit_factor is not none else '–' }}</div></div>
+ <div class="kpi"><div class="l">Avg win / avg loss</div><div class="v num"><span class="pos">{{ s.avg_win|inr if s.avg_win is not none else '–' }}</span> / <span class="neg">{{ s.avg_loss|inr if s.avg_loss is not none else '–' }}</span></div><div class="s">avg {{ s.avg_days }} days held</div></div>
+ <div class="kpi"><div class="l">Max drawdown</div><div class="v num neg">{{ s.max_dd|inr }}</div><div class="s">{{ s.max_dd_pct }}% from the peak</div></div>
+</div>
+{% if bt.path %}<div class="card" style="margin-bottom:12px"><div class="meta" style="margin-bottom:6px">Account value · low {{ bt.lo|inr }} · high {{ bt.hi|inr }}</div>
+<svg viewBox="0 0 600 150" preserveAspectRatio="none" style="width:100%;height:150px;display:block">{% if bt.base_y is not none %}<line x1="0" x2="600" y1="{{ bt.base_y }}" y2="{{ bt.base_y }}" stroke="#5d6a83" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke"/>{% endif %}
+<polyline points="{{ bt.path }}" fill="none" stroke="#818cf8" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+<div class="dim" style="font-size:11.5px">Dashed line: the starting ₹1 lakh.</div></div>{% endif %}
+<div class="why warn" style="margin-bottom:12px">Not tested, there is no history for them: {{ bt.not_tested|join(', ') }}. Only stocks in today's Nifty 200 are used, so stocks that left the index are missing. Past results do not promise future ones.</div>
+{% if bt.years %}<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Year</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for y in bt.years %}<tr><td><b>{{ y.year }}</b></td><td data-l="Trades" class="r num">{{ y.trades }}</td><td data-l="Win rate" class="r num">{{ y.win_rate }}%</td><td data-l="P&amp;L" class="r num {{ 'pos' if y.pnl>=0 else 'neg' }}">{{ y.pnl|inr }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% if bt.recent %}<div class="tbl"><table><thead><tr><th>Stock</th><th>Entry date</th><th class="r">Entry</th><th class="r">SL</th><th class="r">Target</th><th class="r">Qty</th><th>Exit</th><th class="r">Days</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for t in bt.recent %}<tr><td><b>{{ t.symbol }}</b></td><td data-l="Entry date" class="num mut">{{ t.date }}</td><td data-l="Entry" class="r num">{{ t.entry|inr }}</td><td data-l="SL" class="r num neg">{{ t.sl|inr }}</td><td data-l="Target" class="r num pos">{{ t.target|inr }}</td><td data-l="Qty" class="r num">{{ t.qty }}</td>
+<td data-l="Exit"><span class="pill {{ t.reason }}">{{ t.reason }}</span> <span class="num">{{ t.exit|inr }}</span><span class="sub dim">{{ t.exit_date }}</span></td><td data-l="Days" class="r num">{{ t.days }}</td><td data-l="P&amp;L" class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
+</tbody></table></div><p class="dim" style="font-size:12px">Last {{ bt.recent|length }} closed trades, newest first.</p>{% endif %}
+{% else %}<div class="empty">No backtest yet. It runs after the next 3:45 PM scan or when you press Run scan, then once a week.</div>{% endif %}
 </section>
 </div>
 
@@ -766,7 +824,8 @@ def home():
     paper, psum, acct = paper_table()
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
-                                  max_opts=int(R.MAX_OPEN_OPTIONS))
+                                  max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
+                                  tg_on=T.configured(read_env()))
 
 
 @app.post("/run")

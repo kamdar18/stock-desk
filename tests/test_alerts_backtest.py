@@ -1,0 +1,245 @@
+"""Offline tests: live alerts, Telegram helper, weekly report and the swing backtest (no network)."""
+import json
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import live_alerts as L  # noqa: E402
+import swing  # noqa: E402
+import swing_backtest as B  # noqa: E402
+import swing_rules as R  # noqa: E402
+import telegram_notify as T  # noqa: E402
+import weekly_report as W  # noqa: E402
+from test_swing import uptrend_pullback  # noqa: E402
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    monkeypatch.setattr(swing, "HERE", tmp_path)
+    monkeypatch.setattr(swing, "EQ_FILE", tmp_path / "paper_equity.csv")
+    monkeypatch.setattr(swing, "OPT_FILE", tmp_path / "paper_options.csv")
+    monkeypatch.setattr(swing, "REPORT", tmp_path / "swing_latest.json")
+    monkeypatch.setattr(L, "STATE_FILE", tmp_path / "alerts_state.json")
+    monkeypatch.setattr(T, "ENV_FILE", tmp_path / "env")
+    for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        monkeypatch.delenv(k, raising=False)
+    return tmp_path
+
+
+def ledgers(eq_status="OPEN"):
+    eq = pd.DataFrame(columns=swing.EQ_COLS)
+    swing.new_row(eq, {"Date": "2026-12-11", "Symbol": "SBIN", "Entry": "1131", "SL": "1109", "Target": "1175",
+                       "Qty": "22", "Status": eq_status, "Note": "entry at scan close"})
+    op = pd.DataFrame(columns=swing.OPT_COLS)
+    swing.new_row(op, {"Date": "2026-12-11", "Contract": "SBIN 1130 CE 2026-12-29", "Symbol": "SBIN", "Lot": "750",
+                       "Lots": "1", "SecurityId": "222", "Entry": "23.35", "Cost": "17512", "Status": "OPEN"})
+    swing.save_csv(eq, swing.EQ_FILE)
+    swing.save_csv(op, swing.OPT_FILE)
+
+
+def quotes(eq_px=None, opt_px=None):
+    def fn(eq_ids, fno_ids):
+        out = {}
+        if eq_px is not None:
+            out[("NSE_EQ", "3045")] = {"ltp": eq_px}
+        if opt_px is not None:
+            out[("NSE_FNO", "222")] = {"ltp": opt_px}
+        return out
+    return fn
+
+
+# ---------------------------------------------------------------- live alerts
+def test_sl_hit_closes_stock_and_option_once(files):
+    ledgers()
+    msgs = L.check(quotes(1105.0, 9.5), {"SBIN": "3045"}, today="2026-12-14", stamp="2026-12-14 11:05")
+    eq, op = pd.read_csv(swing.EQ_FILE), pd.read_csv(swing.OPT_FILE)
+    assert eq.Status[0] == "SL" and eq.Exit[0] == 1105.0 and eq.PnL[0] == R.net_pnl(1131, 1105, 22)
+    assert op.Status[0] == "SL" and op.Exit[0] == 9.5
+    assert [k for k, _ in msgs] == ["exit|SBIN|2026-12-11|SL"]
+    assert "SL hit: SBIN" in msgs[0][1] and "Option SBIN 1130 CE" in msgs[0][1]
+    assert L.check(quotes(1100.0, 9.0), {"SBIN": "3045"}, today="2026-12-14") == []     # already closed
+
+
+def test_target_hit_and_price_between_only_updates(files):
+    ledgers()
+    assert L.check(quotes(1150.0, 30.0), {"SBIN": "3045"}, stamp="2026-12-14 10:00") == []
+    eq, op = pd.read_csv(swing.EQ_FILE), pd.read_csv(swing.OPT_FILE)
+    assert eq.Status[0] == "OPEN" and eq.LastPrice[0] == 1150.0 and eq.PnL[0] == round((1150 - 1131) * 22)
+    assert op.LastPrice[0] == 30.0
+    msgs = L.check(quotes(1176.0, 41.0), {"SBIN": "3045"}, today="2026-12-15")
+    assert pd.read_csv(swing.EQ_FILE).Status[0] == "TARGET" and "Target hit" in msgs[0][1]
+
+
+def test_option_closes_at_last_premium_when_no_live_premium(files):
+    ledgers()
+    L.check(quotes(1100.0, None), {"SBIN": "3045"}, today="2026-12-14")
+    op = pd.read_csv(swing.OPT_FILE)
+    assert op.Status[0] == "SL" and op.Exit[0] == 23.35
+
+
+def test_watch_trigger_alert(files):
+    swing.REPORT.write_text(json.dumps({"watch": [{"symbol": "SBIN", "trigger": 1140, "ema20": 1120}]}))
+    msgs = L.check(quotes(1141.0), {"SBIN": "3045"}, today="2026-12-14")
+    assert [k for k, _ in msgs] == ["watch|2026-12-14|SBIN"] and "No paper trade opened" in msgs[0][1]
+    assert L.check(quotes(1139.0), {"SBIN": "3045"}, today="2026-12-14") == []
+
+
+def test_notify_sends_once_and_retries_failures(files):
+    sent, fail = [], {"on": True}
+
+    def send(text):
+        if fail["on"]:
+            return False, "down"
+        sent.append(text)
+        return True, ""
+    now = datetime(2026, 12, 14, 11, 0)
+    assert L.notify([("a", "A"), ("b", "B")], send=send, now=now) == []
+    fail["on"] = False
+    assert L.notify([("a", "A")], send=send, now=now) == ["a", "b"]           # queued ones go first, in order
+    assert L.notify([("a", "A"), ("b", "B")], send=send, now=now) == []        # no duplicates
+    assert sent == ["A", "B"]
+
+
+def test_notify_without_telegram_marks_handled(files):
+    assert L.notify([("x", "X")], now=datetime(2026, 12, 14, 11, 0)) == []
+    assert "x" in json.loads(L.STATE_FILE.read_text())["sent"]
+
+
+def test_market_hours():
+    assert L.market_open(datetime(2026, 12, 14, 9, 15)) and L.market_open(datetime(2026, 12, 14, 15, 30))
+    assert not L.market_open(datetime(2026, 12, 14, 9, 10)) and not L.market_open(datetime(2026, 12, 12, 11, 0))
+
+
+def test_entry_message_lists_stock_and_option(files):
+    ledgers()
+    plan = {"entry": 1131, "stop": 1109, "target": 1175, "qty": 22, "capital": 24882}
+    msgs = L.entry_messages([{"symbol": "SBIN", "plan": plan}], ["SBIN"], swing.load_csv(swing.OPT_FILE, swing.OPT_COLS),
+                            "2026-12-11")
+    assert msgs[0][0] == "entry|2026-12-11|SBIN" and "SL ₹1,109" in msgs[0][1] and "SBIN 1130 CE" in msgs[0][1]
+
+
+# ---------------------------------------------------------------- telegram
+class FakeResp:
+    def __init__(self, code, j):
+        self.status_code, self._j = code, j
+
+    def json(self):
+        return self._j
+
+
+class FakeSession:
+    def __init__(self, resp):
+        self.resp, self.calls = resp, []
+
+    def post(self, url, **kw):
+        self.calls.append((url, kw))
+        if isinstance(self.resp, Exception):
+            raise self.resp
+        return self.resp
+
+
+def test_telegram_send_and_errors_hide_token(files):
+    env = {"TELEGRAM_BOT_TOKEN": "123:SECRET", "TELEGRAM_CHAT_ID": "@hardikchan"}
+    s = FakeSession(FakeResp(200, {"ok": True}))
+    assert T.send("hi", env, s) == (True, "")
+    assert s.calls[0][1]["data"]["chat_id"] == "@hardikchan"
+    ok, err = T.send("hi", env, FakeSession(FakeResp(401, {"ok": False, "description": "bad 123:SECRET"})))
+    assert not ok and "SECRET" not in err
+    ok, err = T.send("hi", env, FakeSession(ConnectionError("https://api.telegram.org/bot123:SECRET/sendMessage")))
+    assert not ok and "SECRET" not in err
+    assert T.send("hi", {}, s)[0] is False
+
+
+def test_env_file_read(files):
+    (files / "env").write_text("DHAN_CLIENT_ID=1\nTELEGRAM_BOT_TOKEN=9:x\nTELEGRAM_CHAT_ID=-100\n")
+    assert T.configured() and T.read_env_file()["DHAN_CLIENT_ID"] == "1"
+
+
+# ---------------------------------------------------------------- weekly report
+def test_week_bounds_and_report(files):
+    assert W.week_bounds(date(2026, 12, 19)) == (date(2026, 12, 14), date(2026, 12, 18))      # Saturday
+    eq = pd.DataFrame(columns=swing.EQ_COLS)
+    for sym, d, st, xd, pnl in (("A", "2026-12-08", "TARGET", "2026-12-15", "1900"),
+                                ("B", "2026-12-15", "SL", "2026-12-17", "-1010"),
+                                ("C", "2026-12-16", "OPEN", "", "300"),
+                                ("D", "2026-12-01", "SL", "2026-12-05", "-990")):
+        swing.new_row(eq, {"Date": d, "Symbol": sym, "Status": st, "ExitDate": xd, "PnL": pnl})
+    op = pd.DataFrame(columns=swing.OPT_COLS)
+    swing.new_row(op, {"Date": "2026-12-15", "Contract": "B 100 CE", "Symbol": "B", "Status": "SL",
+                       "ExitDate": "2026-12-17", "PnL": "-2500"})
+    swing.new_row(op, {"Date": "2026-12-15", "Contract": "X 50 CE", "Symbol": "X", "Status": "CANCELLED",
+                       "ExitDate": "2026-12-15", "PnL": "0"})
+    swing.save_csv(eq, swing.EQ_FILE)
+    swing.save_csv(op, swing.OPT_FILE)
+    rep = W.build(date(2026, 12, 19))
+    e, o = rep["equity"], rep["options"]
+    assert e["week_pnl"] == 890 and e["wins"] == 1 and e["losses"] == 1 and e["opened"] == ["B", "C"]
+    assert e["realised_total"] == -100 and e["open_pnl"] == 300 and e["account"] == round(R.CAPITAL + 200)
+    assert o["week_pnl"] == -2500 and o["cancelled"] == 1 and o["opened"] == ["B 100 CE"]
+    txt = W.text(rep)
+    assert "EQUITY SWING" in txt and "EQUITY OPTIONS" in txt and "14 Dec to 18 Dec 2026" in txt
+
+
+# ---------------------------------------------------------------- backtest
+def random_stock(seed, n=420):
+    rng = np.random.default_rng(seed)
+    c = 100 * np.exp(np.cumsum(rng.normal(0.0008, 0.018, n)))
+    o = np.r_[c[0], c[:-1]] * (1 + rng.normal(0, 0.004, n))
+    h = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.008, n)))
+    lo = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.008, n)))
+    idx = pd.bdate_range("2024-01-01", periods=n)
+    return pd.DataFrame({"Open": o, "High": h, "Low": lo, "Close": c, "Volume": 1e5}, index=idx)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_vector_signals_match_chart_check(seed):
+    df = random_stock(seed)
+    sig = B.chart_signals(df)
+    for t in range(215, len(df)):
+        want = R.chart_check(df.iloc[:t + 1])["status"] == R.PASS
+        assert bool(sig.iloc[t]) == want, (seed, t)
+
+
+def test_vector_signal_on_known_setup():
+    df = uptrend_pullback()
+    assert bool(B.chart_signals(df).iloc[-1]) and R.chart_check(df)["status"] == R.PASS
+
+
+def test_simulate_respects_limits_and_stats():
+    data = {f"S{i}": random_stock(i) for i in range(12)}
+    sector_of = {s: ("IT" if i % 2 else "Auto") for i, s in enumerate(data)}
+    nifty = random_stock(99)
+    nifty["Close"] = 100.0                       # flat Nifty, so a rising sector passes
+    res = B.simulate(data, list(data), sector_of, nifty)
+    for t in res["trades"]:
+        assert t["reason"] in ("SL", "TARGET", "TIME") and t["qty"] * t["entry"] <= R.MAX_PER_STOCK + 1
+        assert t["pnl"] == R.net_pnl(t["entry"], t["exit"], t["qty"])
+    # never more than 4 open on any day
+    days = pd.bdate_range("2024-01-01", periods=420)
+    for d in days[::7]:
+        ds = str(d.date())
+        n_open = sum(1 for t in res["trades"] if t["date"] <= ds < t["exit_date"]) + \
+            sum(1 for p in res["open"] if p["date"] <= ds)
+        assert n_open <= R.MAX_POSITIONS
+    st = B.stats(res["trades"], res["curve"])
+    assert st["trades"] == len(res["trades"]) and st["max_dd"] >= 0
+    rep = B.build_report(data, list(data), sector_of, nifty)
+    assert rep["not_tested"] and len(rep["curve"]) <= 121 and sum(y["trades"] for y in rep["years"]) == st["trades"]
+
+
+def test_stats_drawdown():
+    tr = [{"pnl": 2000, "days": 5, "reason": "TARGET"}, {"pnl": -1000, "days": 3, "reason": "SL"}]
+    cv = [("d1", 100000), ("d2", 103000), ("d3", 100940), ("d4", 101000)]
+    s = B.stats(tr, cv)
+    assert s["max_dd"] == 2060 and s["win_rate"] == 50.0 and s["profit_factor"] == 2.0 and s["total_pnl"] == 1000
+
+
+def test_no_order_code_in_new_modules():
+    for f in ("live_alerts.py", "weekly_report.py", "swing_backtest.py", "telegram_notify.py"):
+        src = (Path(swing.__file__).with_name(f)).read_text().lower()
+        assert "place_order" not in src and "/orders" not in src
