@@ -1,0 +1,311 @@
+"""15-day equity swing + equity options scan, and their two paper ledgers.
+
+  python swing.py scan     # after 3:30 PM: Nifty 200 pullback scan, options for the picks, paper entries
+  python swing.py paper    # update both paper ledgers (SL / target / 15 days; options at live premium)
+
+Analysis and paper trading only. This file never places an order.
+Needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in the environment (run_daily.sh reads /etc/stockdesk/env).
+"""
+from __future__ import annotations
+
+import json
+import statistics
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+import swing_rules as R
+from dhan_api import DhanData, DhanError
+
+HERE = Path(__file__).resolve().parent
+REPORT = HERE / "reports" / "swing_latest.json"
+EQ_FILE = HERE / "paper_equity.csv"
+OPT_FILE = HERE / "paper_options.csv"
+N200_FILE = HERE / "nifty200.csv"
+N200_URLS = ["https://nsearchives.nseindia.com/content/indices/ind_nifty200list.csv",
+             "https://www.niftyindices.com/IndexConstituent/ind_nifty200list.csv"]
+
+EQ_COLS = ["Date", "Symbol", "Sector", "Entry", "SL", "Target", "Qty", "Invested", "Status", "ExitDate", "Exit",
+           "PnL", "Days", "LastPrice", "LastTime", "Note"]
+OPT_COLS = ["Date", "Contract", "Symbol", "Expiry", "Strike", "Kind", "Lot", "Lots", "SecurityId", "Entry", "Cost",
+            "Breakeven", "UnderlyingSL", "UnderlyingTarget", "Status", "ExitDate", "Exit", "PnL", "LastPrice",
+            "LastTime", "Note"]
+
+
+def now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- ledgers
+def load_csv(path: Path, cols):
+    if not path.exists():
+        return pd.DataFrame(columns=cols)
+    df = pd.read_csv(path, dtype=str).fillna("")
+    for c in cols:
+        if c not in df:
+            df[c] = ""
+    return df[cols]
+
+
+def save_csv(df: pd.DataFrame, path: Path):
+    tmp = path.with_suffix(".tmp")
+    df.astype(str).to_csv(tmp, index=False)
+    tmp.replace(path)
+
+
+def num(x, default=0.0):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+def put(df, i, cols, vals):
+    """Write a row's cells as text (ledgers are read as text; pandas 3 refuses numbers in text columns)."""
+    df.loc[i, cols] = ["" if v is None else str(v) for v in vals]
+
+
+def new_row(df, row: dict):
+    df.loc[len(df)] = {c: "" if row.get(c) is None else str(row.get(c, "")) for c in df.columns}
+
+
+def open_equity(df):
+    op = df[df.Status == "OPEN"]
+    return len(op), sum(num(r.Entry) * num(r.Qty) for r in op.itertuples())
+
+
+def add_paper_entries(picks, today: str):
+    """BUY picks that fit (take=True) become OPEN paper trades; F&O ones also get 1 lot ATM call."""
+    eq, op = load_csv(EQ_FILE, EQ_COLS), load_csv(OPT_FILE, OPT_COLS)
+    added = []
+    for p in picks:
+        if not p.get("take"):
+            continue
+        s, plan = p["symbol"], p["plan"]
+        if ((eq.Status == "OPEN") & (eq.Symbol == s)).any():
+            continue
+        new_row(eq, {"Date": today, "Symbol": s, "Sector": p.get("sector", ""), "Entry": plan["entry"],
+                           "SL": plan["stop"], "Target": plan["target"], "Qty": plan["qty"],
+                           "Invested": plan["capital"], "Status": "OPEN", "ExitDate": "", "Exit": "", "PnL": 0,
+                           "Days": 0, "LastPrice": plan["entry"], "LastTime": now_str(),
+                           "Note": "entry at scan close; " + p["why"]})
+        added.append(s)
+        opt = p.get("options") or {}
+        atm = next((r for r in opt.get("calls", []) if r["kind"] == "ATM"), None)
+        if atm and not ((op.Status == "OPEN") & (op.Symbol == s)).any():
+            new_row(op, {"Date": today, "Contract": f"{s} {atm['strike']:g} CE {opt['expiry']}", "Symbol": s,
+                               "Expiry": opt["expiry"], "Strike": atm["strike"], "Kind": "ATM", "Lot": atm["lot"],
+                               "Lots": 1, "SecurityId": atm.get("security_id") or "", "Entry": atm["premium"],
+                               "Cost": atm["cost"], "Breakeven": atm["breakeven"], "UnderlyingSL": plan["stop"],
+                               "UnderlyingTarget": plan["target"], "Status": "OPEN", "ExitDate": "", "Exit": "",
+                               "PnL": 0, "LastPrice": atm["premium"], "LastTime": now_str(),
+                               "Note": f"1 lot = {atm['x_risk']}x the Rs {R.RISK_PER_TRADE:,.0f} risk rule"})
+    save_csv(eq, EQ_FILE)
+    save_csv(op, OPT_FILE)
+    return added
+
+
+# ---------------------------------------------------------------- scan
+def nifty200(ds):
+    df = ds._nse_csv(N200_FILE, N200_URLS)
+    if df is None or "Symbol" not in df:
+        print("Nifty 200 list could not be downloaded — using Nifty 100 (nifty100.csv).")
+        df = pd.read_csv(HERE / "nifty100.csv")
+    df["Symbol"] = df["Symbol"].str.strip()
+    return df
+
+
+def options_for(dd: DhanData, sym, sec_id, lot, plan, today):
+    try:
+        exp = R.pick_expiry(dd.expiries(sec_id), today)
+        if not exp:
+            return {"fno": True, "lot": lot, "error": "no expiry found"}
+        chain = dd.option_chain(sec_id, exp.isoformat())
+        spot = chain.get("last_price") or plan.get("entry")
+        calls = R.call_rows(chain, spot, lot, plan)
+        return {"fno": True, "lot": lot, "expiry": exp.isoformat(), "days": (exp - today).days, "spot": spot,
+                "calls": calls, "read_at": now_str(), "error": "" if calls else "no call premium in chain"}
+    except DhanError as e:
+        return {"fno": True, "lot": lot, "error": str(e)[:150]}
+
+
+def cmd_scan():
+    import dhan_screener as ds        # uses the same Dhan connection + daily candle cache as the G2 scan
+    import swing_data as SD
+    import os
+    os.chdir(HERE)
+    ds.init_universe()
+    dhan, ids = ds.connect(), ds.security_ids()
+    uni = nifty200(ds)
+    names = dict(zip(uni.Symbol, uni["Company Name"])) if "Company Name" in uni else {}
+    uni_ind = dict(zip(uni.Symbol, uni["Industry"].str.strip())) if "Industry" in uni else {}
+    data, nifty = ds.load_all(dhan, ids, 1100)
+    for s in uni.Symbol:                       # Nifty 200 names outside the Nifty 500 list (rare)
+        if s not in data and s in ids:
+            try:
+                data[s] = ds.candles(dhan, ids[s])
+            except Exception:
+                pass
+    data = ds.add_today(dhan, ids, data)
+    nifty = ds.nifty_today(dhan, nifty)
+    today = date.today()
+    if nifty is None:
+        sys.exit("Nifty data not available from Dhan.")
+    nifty_ret = R.pct_change(nifty.Close, R.SECTOR_LOOKBACK)
+
+    peers = {}
+    for s, df in data.items():
+        ind = ds.SECTOR_OF.get(s)
+        ret = R.pct_change(df.Close, R.SECTOR_LOOKBACK)
+        if ind and ret is not None:
+            peers.setdefault(ind, []).append(ret)
+    sec_cache = {}
+
+    def sector_for(ind):
+        if ind not in sec_cache:
+            v = peers.get(ind, [])
+            sec_cache[ind] = R.sector_check(statistics.median(v), nifty_ret, f"{ind} ({len(v)} stocks)") \
+                if len(v) >= 3 else {"status": R.UNKNOWN, "notes": [f"not enough peers for {ind}"]}
+        return sec_cache[ind]
+
+    picks, watch = [], []
+    for s in uni.Symbol:
+        df = data.get(s)
+        if df is None or len(df) < 230:
+            continue
+        ind = ds.SECTOR_OF.get(s) or uni_ind.get(s, "")
+        chart = R.chart_check(df)
+        if chart["status"] != R.PASS:
+            if chart.get("fails") == ["candle"]:
+                sec = sector_for(ind)
+                if sec["status"] != R.FAIL:
+                    watch.append({"symbol": s, "sector": ind, "close": chart["close"], "ema20": chart["ema20"],
+                                  "trigger": round(float(df.High.iloc[-1]), 2), "sector_note": sec["notes"][0]})
+            continue
+        sec = sector_for(ind)
+        if sec["status"] == R.FAIL:
+            continue
+        print(f"  checking {s} ...")
+        news = R.news_check(SD.fetch_news(s, names.get(s, "")))
+        ev_dates, ev_notes = SD.fetch_event_dates(s)
+        events = R.event_check(ev_dates, today)
+        events["notes"] += ev_notes[:2]
+        f = SD.fetch_company(s)
+        company = R.combine(R.profit_trend(f["net_income"]), R.debt_check(f["debt_to_equity"], ind),
+                            R.promoter_check(SD.fetch_promoter_trend(s), None))
+        plan = R.trade_plan(df)
+        v, why = R.verdict(chart, sec, news, events, company, plan)
+        picks.append({"symbol": s, "company": names.get(s, s), "sector": ind, "verdict": v, "why": why,
+                      "chart": chart, "sector_check": sec, "news": news, "events": events, "company_check": company,
+                      "plan": plan, "sec_id": ids.get(s)})
+        time.sleep(0.3)
+
+    order = {"BUY": 0, "BUY_VERIFY": 1, "SKIP": 2}
+    picks.sort(key=lambda p: (order.get(p["verdict"], 3), -(p["sector_check"].get("sector_ret") or -1)))
+    eq = load_csv(EQ_FILE, EQ_COLS)
+    R.pick_slots(picks, *open_equity(eq))
+
+    # ---- options for the BUY picks (Dhan option chain: 1 request every 3 s)
+    try:
+        lots = R.fno_lots(pd.read_csv(ds.SCRIP_FILE, low_memory=False))
+    except Exception:
+        lots = {}
+    dd = DhanData()
+    for p in picks:
+        if p["verdict"] == "SKIP":
+            continue
+        lot = lots.get(p["symbol"])
+        p["options"] = options_for(dd, p["symbol"], p["sec_id"], lot, p["plan"], today) if lot and p["sec_id"] \
+            else {"fno": False}
+
+    rep = {"time": now_str(), "data_date": str(nifty.index[-1].date()), "nifty_1m": nifty_ret,
+           "universe": len(uni), "rules": {"capital": R.CAPITAL, "risk": R.RISK_PER_TRADE, "max_per_stock": R.MAX_PER_STOCK,
+                                           "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS,
+                                           "opt_min_days": R.OPT_MIN_DAYS},
+           "picks": picks, "watch": watch[:25]}
+    REPORT.parent.mkdir(exist_ok=True)
+    REPORT.write_text(json.dumps(rep, default=str, ensure_ascii=False, indent=1), encoding="utf-8")
+    added = add_paper_entries(picks, str(today))
+    buys = [p["symbol"] for p in picks if p["verdict"] != "SKIP"]
+    print(f"\nSwing scan {rep['time']}: {len(buys)} buy setups {buys}, {len(watch)} on watch. Paper added: {added or 'none'}")
+
+
+# ---------------------------------------------------------------- paper update
+def cmd_paper():
+    import os
+    import dhan_screener as ds
+    os.chdir(HERE)
+    eq, op = load_csv(EQ_FILE, EQ_COLS), load_csv(OPT_FILE, OPT_COLS)
+    if eq.empty and op.empty:
+        print("No swing paper trades yet.")
+        return
+    dhan, ids = ds.connect(), ds.security_ids()
+    stamp = now_str()
+    for i, r in eq[eq.Status == "OPEN"].iterrows():
+        if r.Symbol not in ids:
+            continue
+        try:
+            c = ds.add_today(dhan, ids, {r.Symbol: ds.candles(dhan, ids[r.Symbol], days=90)})[r.Symbol]
+        except Exception as e:
+            print(f"  {r.Symbol}: {str(e)[:80]}")
+            continue
+        c = c[c.index > pd.Timestamp(r.Date)]
+        row = {"SL": num(r.SL), "Target": num(r.Target)}
+        held, done = 0, None
+        for dt, x in c.iterrows():
+            held += 1
+            hit = R.equity_exit(row, x, held)
+            if hit:
+                done = (dt, *hit)
+                break
+        last = float(c.Close.iloc[-1]) if len(c) else num(r.Entry)
+        put(eq, i, ["Days", "LastPrice", "LastTime"], [held, round(last, 2), stamp])
+        if done:
+            dt, px, why = done
+            put(eq, i, ["Status", "ExitDate", "Exit", "PnL"], [why, dt.date(), round(px, 2),
+                                                             R.net_pnl(num(r.Entry), px, num(r.Qty))])
+        else:
+            put(eq, i, ["PnL"], [round((last - num(r.Entry)) * num(r.Qty))])
+        time.sleep(0.3)
+
+    closed = {r.Symbol: r.Status for r in eq.itertuples() if r.Status in ("SL", "TARGET", "TIME")}
+    oo = op[op.Status == "OPEN"]
+    if len(oo):
+        q = {}
+        try:
+            q = DhanData().quotes(fno_ids=[x for x in oo.SecurityId if x])
+        except DhanError as e:
+            print(f"  option premiums not read: {e}")
+        today = date.today()
+        for i, r in oo.iterrows():
+            px = (q.get(("NSE_FNO", str(r.SecurityId).split(".")[0])) or {}).get("ltp")
+            if px is None:
+                continue
+            units = num(r.Lot) * num(r.Lots, 1)
+            put(op, i, ["LastPrice", "LastTime", "PnL"], [px, stamp, round((px - num(r.Entry)) * units)])
+            why = closed.get(r.Symbol)
+            try:
+                if not why and date.fromisoformat(str(r.Expiry)[:10]) - today <= timedelta(days=1):
+                    why = "EXPIRY"
+            except ValueError:
+                pass
+            if why:
+                pnl = round((px - num(r.Entry)) * units - R.OPT_COST_PCT / 100 * (px + num(r.Entry)) * units)
+                put(op, i, ["Status", "ExitDate", "Exit", "PnL"], [why, today, px, pnl])
+    save_csv(eq, EQ_FILE)
+    save_csv(op, OPT_FILE)
+    print(f"Swing paper updated {stamp}: equity open {int((eq.Status == 'OPEN').sum())}, "
+          f"options open {int((op.Status == 'OPEN').sum())}")
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "scan":
+        cmd_scan()
+    elif cmd == "paper":
+        cmd_paper()
+    else:
+        sys.exit(__doc__)

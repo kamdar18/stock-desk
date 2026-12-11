@@ -12,6 +12,9 @@ import pandas as pd
 from flask import Flask, Response, redirect, render_template_string, request, session
 from werkzeug.security import check_password_hash
 
+import swing_rules as R
+from dhan_api import DhanData
+
 APP_DIR = Path(__file__).resolve().parent
 ENV_FILE = Path("/etc/stockdesk/env")
 LOG = APP_DIR / "logs" / "daily.log"
@@ -49,7 +52,8 @@ def _secret():
 
 app.secret_key = _secret()
 app.permanent_session_lifetime = timedelta(days=30)
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=read_env().get("COOKIE_SECURE", "") == "1")   # set 1 once the site is on HTTPS
 
 
 @app.before_request
@@ -201,6 +205,70 @@ def paper_table():
     return rows, summ, account(df)
 
 
+# ---------------- 15-day swing + options (swing.py) ----------------
+VLABEL = {"BUY": ("BUY", "buy"), "BUY_VERIFY": ("BUY · verify", "watch"), "SKIP": ("SKIP", "avoid")}
+
+
+def load_swing():
+    f = APP_DIR / "reports" / "swing_latest.json"
+    if not f.exists():
+        return None
+    rep = json.loads(f.read_text(encoding="utf-8"))
+    for p in rep.get("picks", []):
+        p["vlabel"], p["vcls"] = VLABEL.get(p.get("verdict"), (p.get("verdict"), "watch"))
+        p["checks"] = [(n, (p.get(k) or {}).get("status", "UNKNOWN"), (p.get(k) or {}).get("notes", []))
+                       for n, k in (("Chart", "chart"), ("Sector", "sector_check"), ("News", "news"),
+                                    ("Events", "events"), ("Company", "company_check"))]
+    return rep
+
+
+def _ledger(path, cols):
+    if not path.exists():
+        return pd.DataFrame(columns=cols)
+    df = pd.read_csv(path, dtype=str).fillna("")
+    for c in cols:
+        if c not in df:
+            df[c] = ""
+    return df
+
+
+def _f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def swing_paper():
+    """Both swing ledgers with totals. Equity and options are kept fully separate."""
+    eq = _ledger(APP_DIR / "paper_equity.csv", ["Status", "Symbol", "Entry", "Qty", "PnL"])
+    op = _ledger(APP_DIR / "paper_options.csv", ["Status", "Symbol", "Entry", "Cost", "PnL"])
+    out = {}
+    for name, df in (("eq", eq), ("op", op)):
+        rows = df.to_dict("records")
+        for r in rows:
+            r["pnl"] = _f(r.get("PnL"))
+            r["open"] = r.get("Status") == "OPEN"
+            if name == "eq" and r["open"]:
+                lp = r.get("LastPrice") or r.get("Entry")
+                r["d_sl"], r["d_tgt"], r["d_entry"] = R.distance(lp, r.get("SL")), R.distance(lp, r.get("Target")), R.distance(lp, r.get("Entry"))
+            if name == "op":
+                r["SecurityId"] = str(r.get("SecurityId", "")).split(".")[0]
+                r["units"] = _f(r.get("Lot")) * (_f(r.get("Lots")) or 1)
+        rows.sort(key=lambda r: (not r["open"], r.get("Date", "")), reverse=False)
+        closed = [r for r in rows if not r["open"]]
+        wins = [r["pnl"] for r in closed if r["pnl"] > 0]
+        loss = [-r["pnl"] for r in closed if r["pnl"] <= 0]
+        used = sum(_f(r.get("Entry")) * _f(r.get("Qty")) if name == "eq" else _f(r.get("Cost")) for r in rows if r["open"])
+        out[name] = {"rows": rows, "open": sum(r["open"] for r in rows), "closed": len(closed),
+                     "realised": sum(r["pnl"] for r in closed), "open_pnl": sum(r["pnl"] for r in rows if r["open"]),
+                     "win": round(len(wins) / len(closed) * 100) if closed else None,
+                     "pf": round(sum(wins) / sum(loss), 2) if loss else None, "used": used}
+    out["capital"] = R.CAPITAL
+    out["eq"]["value"] = R.CAPITAL + out["eq"]["realised"] + out["eq"]["open_pnl"]
+    return out
+
+
 # ---------------- live prices (Dhan) ----------------
 _scrip = {"mtime": 0, "map": {}}
 _pcache = {"t": 0, "key": "", "data": {}}
@@ -227,30 +295,29 @@ def market_open():
     return n.weekday() < 5 and (9, 15) <= (n.hour, n.minute) <= (15, 30)
 
 
-def fetch_prices(syms):
-    key = ",".join(sorted(syms))
+def fetch_prices(syms, fno_ids=()):
+    """Live LTP from Dhan (read-only market quote). Cached 15 s in market hours, 10 min otherwise."""
+    fno_ids = [str(x) for x in fno_ids if str(x).isdigit()]
+    key = ",".join(sorted(syms)) + "|" + ",".join(sorted(fno_ids))
     with _plock:
         fresh = 15 if market_open() else 600
         if _pcache["key"] == key and time.time() - _pcache["t"] < fresh:
             return _pcache["data"]
         mp = scrip_map()
-        ids = {mp[s]: s for s in syms if s in mp}
-        out = {}
-        if ids:
+        ids = {str(mp[s]): s for s in syms if s in mp}
+        out = {"eq": {}, "fno": {}}
+        if ids or fno_ids:
             try:
-                from dhanhq import DhanContext, dhanhq
                 e = read_env()
-                d = dhanhq(DhanContext(e.get("DHAN_CLIENT_ID", ""), e.get("DHAN_ACCESS_TOKEN", "")))
-                r = d.ohlc_data({"NSE_EQ": list(ids)})
-                rows = ((r.get("data") or {}).get("data") or {}).get("NSE_EQ", {}) if isinstance(r, dict) else {}
-                for k, v in rows.items():
-                    sym = ids.get(int(k))
-                    ltp = v.get("last_price")
-                    prev = (v.get("ohlc") or {}).get("close")
-                    if sym and ltp:
-                        out[sym] = {"ltp": ltp, "chg": round((ltp / prev - 1) * 100, 2) if prev else None}
+                q = DhanData(e.get("DHAN_CLIENT_ID", ""), e.get("DHAN_ACCESS_TOKEN", "")).quotes(eq_ids=list(ids), fno_ids=fno_ids)
+                for (seg, sid), v in q.items():
+                    chg = round((v["ltp"] / v["prev_close"] - 1) * 100, 2) if v.get("prev_close") else None
+                    if seg == "NSE_EQ" and sid in ids:
+                        out["eq"][ids[sid]] = {"ltp": v["ltp"], "chg": chg}
+                    elif seg == "NSE_FNO":
+                        out["fno"][sid] = {"ltp": v["ltp"], "chg": chg}
             except Exception as ex:
-                out = {"_error": str(ex)[:120]}
+                out["_error"] = str(ex)[:120]
         _pcache.update(t=time.time(), key=key, data=out)
         return out
 
@@ -264,9 +331,14 @@ def api_status():
 
 @app.get("/api/prices")
 def api_prices():
-    syms = [x.strip().upper() for x in request.args.get("s", "").split(",") if x.strip()][:60]
-    data = fetch_prices(syms) if syms else {}
-    return {"prices": data, "time": datetime.now().strftime("%H:%M:%S"), "open": market_open()}
+    syms = [x.strip().upper() for x in request.args.get("s", "").split(",") if x.strip()][:80]
+    fno = [x.strip() for x in request.args.get("f", "").split(",") if x.strip().isdigit()][:40]
+    data = fetch_prices(syms, fno) if (syms or fno) else {"eq": {}, "fno": {}}
+    prices = dict(data.get("eq", {}))
+    if data.get("_error"):
+        prices["_error"] = data["_error"]
+    return {"prices": prices, "fno": data.get("fno", {}), "time": datetime.now().strftime("%H:%M:%S"),
+            "open": market_open()}
 
 
 def inr(x):
@@ -298,7 +370,7 @@ padding:9px 14px;border-radius:10px;font:600 13.5px Inter,sans-serif;cursor:poin
 """
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>StockDesk · G2 Screener</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>StockDesk</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>{{ css|safe }}
 header{position:sticky;top:0;z-index:5;background:rgba(10,15,28,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
@@ -371,6 +443,14 @@ details{background:var(--panel);border:1px solid var(--line);border-radius:16px;
 summary{cursor:pointer;padding:12px 0;font-weight:600}
 .empty{background:var(--panel);border:1px dashed #2b3852;border-radius:16px;padding:28px;text-align:center;color:var(--mut)}
 footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-size:12px}
+.tabs{display:flex;gap:6px;overflow-x:auto;margin:0 0 18px;padding-bottom:2px}
+.tabs a{flex:0 0 auto;text-decoration:none;font-weight:600;font-size:13.5px;padding:8px 14px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--mut)}
+.tabs a.on{color:#fff;background:linear-gradient(135deg,var(--acc),#8b5cf6);border-color:transparent}
+.tab{display:none}.tab.on{display:block}
+.checks{margin-top:10px;display:grid;gap:5px;font-size:12px}.ck{display:flex;gap:8px;align-items:baseline}.ck .chip{flex:0 0 auto}
+.chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
+.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}
+.dists{display:block;font-size:11.5px;margin-top:2px}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
  .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
@@ -393,7 +473,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 }
 </style></head><body>
 <header><div class="wrap bar">
- <div class="brand"><div class="logo">S</div><div><b>StockDesk</b><small>G2 Reversal Screener · NSE</small></div></div>
+ <div class="brand"><div class="logo">S</div><div><b>StockDesk</b><small>Swing · Options · Paper · NSE</small></div></div>
  <div class="actions">
   <div class="live-ind" id="liveInd"><span class="ldot"></span><span id="liveTxt">Live prices…</span></div>
   <div class="stamp">{% if rep %}Last scan {{ rep.time }}<br>Market data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
@@ -405,6 +485,102 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan in progress — takes 5–8 minutes. New results will be offered here when ready.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
+
+<div class="tab" id="tab-swing">
+{% if sw %}
+<div class="kpis">
+ <div class="kpi"><div class="l">Swing scan</div><div class="v num" style="font-size:19px">{{ sw.time }}</div><div class="s">data {{ sw.data_date }} · Nifty 200 ({{ sw.universe }})</div></div>
+ {% set sb = sw.picks|selectattr('verdict','ne','SKIP')|list %}
+ <div class="kpi"><div class="l">Buy setups</div><div class="v num"><span class="{{ 'pos' if sb else '' }}">{{ sb|length }}</span> <span class="dim" style="font-size:16px">· {{ sw.watch|length }} watch</span></div><div class="s">all 4 checks pass</div></div>
+ <div class="kpi"><div class="l">Nifty 1 month</div><div class="v num {{ 'pos' if (sw.nifty_1m or 0)>=0 else 'neg' }}">{{ '%+.1f'|format((sw.nifty_1m or 0)*100) }}%</div><div class="s">sector must beat this</div></div>
+ <div class="kpi"><div class="l">Money rules</div><div class="v num" style="font-size:19px">{{ sw.rules.risk|inr }} risk</div><div class="s">max {{ sw.rules.max_per_stock|inr }}/stock · {{ sw.rules.max_positions|int }} positions · {{ sw.rules.hold_days|int }} days</div></div>
+</div>
+<section><div class="sh"><h2>Buy setups<span class="count">{{ sb|length }}</span></h2><p>Above 50 &amp; 200 DMA · pullback to 20 EMA · bullish candle · sector beats Nifty · news, events, company checked</p></div>
+{% if sb %}<div class="cards">{% for p in sb %}
+ <div class="card {{ 'buy' if p.verdict=='BUY' else '' }}"><div class="top"><div><div class="sym">{{ p.symbol }}</div><div class="sec">{{ p.sector }}</div></div>
+  <div style="text-align:right"><span class="badge {{ p.vcls }}">{{ p.vlabel }}</span>{% if p.take %}<div class="sub pos" style="margin-top:4px">in paper</div>{% endif %}</div></div>
+ <div class="now live" data-sym="{{ p.symbol }}" data-kind="swing" data-entry="{{ p.plan.entry }}" data-sl="{{ p.plan.stop }}" data-tgt="{{ p.plan.target }}"><span class="dim">Live price…</span></div>
+ <div class="lvl"><div><span>Entry</span><b class="num">{{ p.plan.entry|inr }}</b></div><div><span>Stop loss</span><b class="num neg">{{ p.plan.stop|inr }}</b></div><div><span>Target 2×</span><b class="num pos">{{ p.plan.target|inr }}</b></div></div>
+ <div class="meta"><span>Qty <b>{{ p.plan.qty }}</b></span><span>Uses <b>{{ p.plan.capital|inr }}</b></span><span>Risk <b class="neg">{{ p.plan.max_loss|inr }}</b></span><span>Reward <b class="pos">{{ p.plan.gain|inr }}</b></span></div>
+ <div class="checks">{% for n,st,notes in p.checks %}<div class="ck"><span class="chip {{ 'ok' if st=='PASS' else 'no' if st=='FAIL' else 'unk' }}">{{ '✓' if st=='PASS' else '✕' if st=='FAIL' else '?' }} {{ n }}</span><span class="mut">{{ notes[:2]|join(' · ') }}</span></div>{% endfor %}</div>
+ <div class="why mut">{{ p.why }}</div>
+ </div>{% endfor %}</div>
+{% else %}<div class="empty">No stock passes all checks today. No trade is a valid result.</div>{% endif %}
+</section>
+{% if sw.watch %}<section><div class="sh"><h2>Watch: pullback done, waiting for a bullish candle<span class="count">{{ sw.watch|length }}</span></h2><p>Re-check after a green close above the trigger</p></div>
+<div class="tbl"><table><thead><tr><th>Stock</th><th class="r">LTP</th><th class="r">Trigger (today's high)</th><th class="r">20 EMA</th><th>Sector</th></tr></thead><tbody>
+{% for w in sw.watch %}<tr><td><b>{{ w.symbol }}</b><div class="dim" style="font-size:11.5px">{{ w.sector }}</div></td><td class="r num live" data-sym="{{ w.symbol }}" data-kind="watch" data-alert="{{ w.trigger }}"><span class="dim">–</span></td><td class="r num">{{ w.trigger|inr }}</td><td class="r num">{{ w.ema20|inr }}</td><td class="mut">{{ w.sector_note }}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+{% set skip = sw.picks|selectattr('verdict','equalto','SKIP')|list %}
+{% if skip %}<section><details><summary>Chart OK but skipped <span class="count">{{ skip|length }}</span></summary>
+<div class="tbl" style="margin-bottom:14px"><table><thead><tr><th>Stock</th><th>Reason</th></tr></thead><tbody>
+{% for p in skip %}<tr><td><b>{{ p.symbol }}</b></td><td class="neg" style="white-space:normal">{{ p.why }}</td></tr>{% endfor %}</tbody></table></div></details></section>{% endif %}
+{% else %}<section><div class="empty"><b style="color:var(--ink)">No swing scan yet.</b><br>It runs with the daily scan at 3:45 PM IST, or press <b>Run scan</b>.</div></section>{% endif %}
+</div>
+
+<div class="tab" id="tab-options">
+<section><div class="sh"><h2>Equity options for the buy setups</h2><p>Call options only · expiry at least {{ sw.rules.opt_min_days|int if sw else 15 }} days away · premiums from Dhan option chain{% if sw %} at {{ sw.time }}{% endif %}</p></div>
+{% set ob = (sw.picks|selectattr('verdict','ne','SKIP')|list) if sw else [] %}
+{% if ob %}{% for p in ob %}{% set o = p.options or {} %}
+<div class="card" style="margin-bottom:12px"><div class="top"><div><div class="sym">{{ p.symbol }}</div><div class="sec">Stock plan: entry {{ p.plan.entry|inr }} · SL {{ p.plan.stop|inr }} · target {{ p.plan.target|inr }}</div></div>
+ <div style="text-align:right">{% if o.fno %}<span class="badge buy">F&amp;O · lot {{ o.lot }}</span>{% else %}<span class="badge avoid">Not in F&amp;O</span>{% endif %}</div></div>
+ {% if o.fno and o.calls %}
+ <div class="meta" style="margin:10px 0">Expiry <b>{{ o.expiry }}</b> ({{ o.days }} days) · spot <b>{{ o.spot|inr }}</b> · read {{ o.read_at }}</div>
+ <div class="tbl"><table><thead><tr><th>Call</th><th class="r">Premium</th><th class="r">Live</th><th class="r">Cost / lot = max loss</th><th class="r">Break-even</th><th class="r">× ₹1,000 rule</th><th class="r">Loss at stock SL*</th><th class="r">Delta · IV</th></tr></thead><tbody>
+ {% for c in o.calls %}<tr><td><b>{{ c.kind }} {{ '%g'|format(c.strike) }} CE</b></td><td class="r num">{{ c.premium|inr }}</td>
+ <td class="r num livef" data-fid="{{ c.security_id or '' }}" data-kind="ochain"><span class="dim">–</span></td>
+ <td class="r num">{{ c.cost|inr }}</td><td class="r num">{{ c.breakeven|inr }}</td><td class="r num {{ 'neg' if (c.x_risk or 0)>1 else 'pos' }}">{{ c.x_risk }}×</td>
+ <td class="r num neg">{{ c.loss_at_sl_est|inr if c.loss_at_sl_est is defined and c.loss_at_sl_est is not none else '–' }}</td>
+ <td class="r num">{{ '%.2f'|format(c.delta) if c.delta is not none else '–' }} · {{ '%.0f'|format(c.iv) if c.iv else '–' }}%</td></tr>{% endfor %}
+ </tbody></table></div>
+ {% set a = o.calls[0] %}<div class="why {{ 'neg' if (a.x_risk or 0)>1 else 'mut' }}">One {{ a.kind }} lot costs {{ a.cost|inr }}: that is {{ a.x_risk }}× the ₹1,000 risk rule{% if (a.x_risk or 0)>1 %} — the whole premium can be lost, so one lot breaks the rule{% endif %}.</div>
+ {% elif o.fno %}<div class="why warn">Option chain not read: {{ o.error or 'no data' }}</div>
+ {% else %}<div class="why mut">No stock options on NSE for this stock — equity only.</div>{% endif %}
+</div>{% endfor %}
+<p class="dim" style="font-size:12px">* Rough estimate: delta × (entry − SL) × lot, ignores time decay and IV change. Options can lose the full premium.</p>
+{% else %}<div class="empty">No buy setup today, so no options to show.</div>{% endif %}
+</section>
+</div>
+
+<div class="tab" id="tab-paper">
+{% set e = sp.eq %}
+<section><div class="sh"><h2>Paper · Equity swing</h2><p>Virtual {{ sp.capital|round|int|inr }} · BUY setups enter at the scan close · exit at SL, target or {{ hold_days }} trading days · 0.15% cost per side</p></div>
+<div class="kpis" style="margin-bottom:12px">
+ <div class="kpi"><div class="l">Account value</div><div class="v num">{{ e.value|round|int|inr }}</div><div class="s">invested {{ e.used|round|int|inr }} · {{ e.open }} open</div></div>
+ <div class="kpi"><div class="l">Open P&amp;L</div><div class="v num {{ 'pos' if e.open_pnl>=0 else 'neg' }}" id="eqOpenPnl">{{ e.open_pnl|round|int|inr }}</div><div class="s">live while market is open</div></div>
+ <div class="kpi"><div class="l">Realised P&amp;L</div><div class="v num {{ 'pos' if e.realised>=0 else 'neg' }}">{{ e.realised|round|int|inr }}</div><div class="s">{{ e.closed }} closed · win {{ e.win if e.win is not none else '–' }}{% if e.win is not none %}%{% endif %}</div></div>
+ <div class="kpi"><div class="l">Profit factor</div><div class="v num">{{ e.pf if e.pf is not none else '–' }}</div><div class="s">closed trades</div></div>
+</div>
+{% if e.rows %}<div class="tbl"><table><thead><tr><th>Stock</th><th>Date</th><th class="r">Entry</th><th class="r">SL</th><th class="r">Target</th><th class="r">Qty</th><th>Status</th><th class="r">Price · time</th><th class="r">To SL / target</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for r in e.rows %}<tr><td><b>{{ r.Symbol }}</b><div class="dim" style="font-size:11.5px">{{ r.Days or 0 }}/{{ hold_days }}d</div></td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num neg">{{ r.SL|inr }}</td><td class="r num pos">{{ r.Target|inr }}</td><td class="r num">{{ r.Qty }}</td>
+<td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td>
+{% if r.open %}<td class="r num live" data-sym="{{ r.Symbol }}" data-kind="peq" data-entry="{{ r.Entry }}" data-qty="{{ r.Qty }}" data-sl="{{ r.SL }}" data-tgt="{{ r.Target }}"><span class="ltp">{{ r.LastPrice|inr }}</span><span class="sub dim">{{ r.LastTime }}</span></td>
+<td class="r num dist" data-sym="{{ r.Symbol }}"><span class="neg">{{ '%+.1f'|format(r.d_sl) if r.d_sl is not none else '–' }}%</span> / <span class="pos">{{ '%+.1f'|format(r.d_tgt) if r.d_tgt is not none else '–' }}%</span></td>
+<td class="r num peqpnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-sym="{{ r.Symbol }}">{{ r.pnl|round|int|inr }}</td>
+{% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num dim">–</td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td>{% endif %}</tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">No equity paper trades yet. They start when the swing scan finds a BUY setup.</div>{% endif %}
+</section>
+
+{% set o = sp.op %}
+<section><div class="sh"><h2>Paper · Equity options</h2><p>1 lot ATM call for each F&amp;O stock that enters the equity ledger · exits with the stock (SL / target / time) or the day before expiry · separate P&amp;L</p></div>
+<div class="kpis" style="margin-bottom:12px">
+ <div class="kpi"><div class="l">Premium paid (open)</div><div class="v num">{{ o.used|round|int|inr }}</div><div class="s">{{ o.open }} open · this is the max loss</div></div>
+ <div class="kpi"><div class="l">Open P&amp;L</div><div class="v num {{ 'pos' if o.open_pnl>=0 else 'neg' }}" id="opOpenPnl">{{ o.open_pnl|round|int|inr }}</div><div class="s">live premium</div></div>
+ <div class="kpi"><div class="l">Realised P&amp;L</div><div class="v num {{ 'pos' if o.realised>=0 else 'neg' }}">{{ o.realised|round|int|inr }}</div><div class="s">{{ o.closed }} closed · win {{ o.win if o.win is not none else '–' }}{% if o.win is not none %}%{% endif %}</div></div>
+ <div class="kpi"><div class="l">Profit factor</div><div class="v num">{{ o.pf if o.pf is not none else '–' }}</div><div class="s">closed trades</div></div>
+</div>
+{% if o.rows %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Date</th><th class="r">Lot</th><th class="r">Entry prem.</th><th class="r">Cost</th><th class="r">Break-even</th><th>Status</th><th class="r">Premium · time</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for r in o.rows %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div></td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
+<td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td>
+{% if r.open %}<td class="r num livef" data-fid="{{ r.SecurityId }}" data-kind="popt" data-entry="{{ r.Entry }}" data-units="{{ r.units }}"><span class="ltp">{{ r.LastPrice|inr }}</span><span class="sub dim">{{ r.LastTime }}</span></td>
+<td class="r num poptpnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-fid="{{ r.SecurityId }}">{{ r.pnl|round|int|inr }}</td>
+{% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td>{% endif %}</tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">No options paper trades yet.</div>{% endif %}
+</section>
+</div>
+
+<div class="tab" id="tab-g2">
 
 {% if rep %}
 <div class="kpis top">
@@ -483,49 +659,87 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% elif not busy %}
 <section><div class="empty"><b style="color:var(--ink)">No scan yet.</b><br>The server scans automatically at 3:45 PM IST, Monday to Friday — or press <b>Run scan now</b>.</div></section>
 {% endif %}
+</div>
 </main>
-<footer><div class="wrap">Rules: G2 reversal on Nifty 100 · entry on confirmed close · stop below 10-day low · target 1:2 · max 40 trading days. Educational tool, not investment advice. Never trade without a stop loss.</div></footer>
+<footer><div class="wrap">Equity swing: Nifty 200 · 20 EMA pullback · ₹1,000 risk · target 2× · 15 days. G2: Nifty 100 reversal · 1:2 · 40 days. Analysis and paper trading only — this site places no orders. Not investment advice. Never trade without a stop loss.</div></footer>
 <script>
 (function(){
   var cells=[].slice.call(document.querySelectorAll('.live'));
+  var fcells=[].slice.call(document.querySelectorAll('.livef')).filter(function(c){return /^[0-9]+$/.test(c.dataset.fid||'')});
   var syms=[...new Set(cells.map(function(c){return c.dataset.sym}))];
+  var fids=[...new Set(fcells.map(function(c){return c.dataset.fid}))];
   var ind=document.getElementById('liveInd'),txt=document.getElementById('liveTxt'),dot=ind&&ind.querySelector('.ldot');
-  if(!syms.length){if(ind)ind.style.display='none';return}
+  if(!syms.length&&!fids.length){if(ind)ind.style.display='none';return}
   var fmt=function(n){return '₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2})};
-  var last={};
-  var isOpen=true,T=null;
+  var pct=function(a,b){return ((b/a-1)*100)};
+  var sg=function(x){return (x>=0?'+':'')+x.toFixed(1)+'%'};
+  var money=function(n){return (n<0?'-':'')+fmt(Math.abs(Math.round(n)))};
+  var last={},isOpen=true,T=null,stamp='';
   function later(ms){clearTimeout(T);T=setTimeout(load,ms)}
-  function paint(p){
+  function flash(c,key,v){if(last[key]!==undefined&&last[key]!==v){c.classList.remove('flash');void c.offsetWidth;c.classList.add('flash')}last[key]=v}
+  function paint(p,f){
+    var eqOpen=0,eqAny=false,opOpen=0,opAny=false;
     cells.forEach(function(c){
       var q=p[c.dataset.sym]; if(!q)return;
       if(!isOpen&&q.chg===0)q.chg=null;
       var chg=q.chg==null?'':'<span class="sub '+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'% today</span>';
-      if(c.dataset.kind==='watch'){
+      var k=c.dataset.kind;
+      if(k==='watch'){
         var a=parseFloat(c.dataset.alert),gap=(a/q.ltp-1)*100;
         var t=q.ltp>=a?'<span class="trig">ABOVE ALERT · CONFIRM AT CLOSE</span>':'<span class="sub dim">'+gap.toFixed(1)+'% to alert</span>';
         c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span>'+chg+t;
-      }else if(c.dataset.kind==='card'){
+      }else if(k==='card'){
         c.innerHTML='<span class="dim">Now </span><b class="num">'+fmt(q.ltp)+'</b> '+(q.chg==null?'':'<span class="'+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'%</span>');
-      }else if(c.dataset.kind==='paper'){
+      }else if(k==='swing'){
+        var e=+c.dataset.entry,s=+c.dataset.sl,g=+c.dataset.tgt;
+        c.innerHTML='<span class="dim">Now </span><b class="num">'+fmt(q.ltp)+'</b> '+(q.chg==null?'':'<span class="'+(q.chg>=0?'pos':'neg')+'">'+(q.chg>=0?'+':'')+q.chg.toFixed(2)+'%</span>')+
+          ' <span class="dim">· '+stamp+'</span><span class="dists"><span class="mut">vs entry '+sg(pct(e,q.ltp))+'</span> · <span class="neg">SL '+sg(pct(q.ltp,s))+'</span> · <span class="pos">target '+sg(pct(q.ltp,g))+'</span></span>';
+      }else if(k==='paper'){
         c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span>'+chg;
         var pn=(q.ltp-parseFloat(c.dataset.entry))*parseFloat(c.dataset.qty);
-        var pc=c.parentNode.querySelector('.livepnl'); if(pc){pc.textContent=(pn<0?'-':'')+fmt(Math.abs(pn));pc.className='r num livepnl '+(pn>=0?'pos':'neg')}
+        var pc=c.parentNode.querySelector('.livepnl'); if(pc){pc.textContent=money(pn);pc.className='r num livepnl '+(pn>=0?'pos':'neg')}
+      }else if(k==='peq'){
+        c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span><span class="sub dim">'+stamp+'</span>';
+        var pe=(q.ltp-parseFloat(c.dataset.entry))*parseFloat(c.dataset.qty); eqOpen+=pe; eqAny=true;
+        var pp=c.parentNode.querySelector('.peqpnl'); if(pp){pp.textContent=money(pe);pp.className='r num peqpnl '+(pe>=0?'pos':'neg')}
+        var d=c.parentNode.querySelector('.dist'); if(d){d.innerHTML='<span class="neg">'+sg(pct(q.ltp,+c.dataset.sl))+'</span> / <span class="pos">'+sg(pct(q.ltp,+c.dataset.tgt))+'</span>'}
       }
-      if(last[c.dataset.sym]!==undefined&&last[c.dataset.sym]!==q.ltp){c.classList.remove('flash');void c.offsetWidth;c.classList.add('flash')}
+      flash(c,'s'+c.dataset.sym+k,q.ltp);
     });
-    Object.keys(p).forEach(function(k){if(p[k]&&p[k].ltp)last[k]=p[k].ltp});
+    fcells.forEach(function(c){
+      var q=f[c.dataset.fid]; if(!q)return;
+      if(c.dataset.kind==='popt'){
+        c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span><span class="sub dim">'+stamp+'</span>';
+        var po=(q.ltp-parseFloat(c.dataset.entry))*parseFloat(c.dataset.units); opOpen+=po; opAny=true;
+        var pc=c.parentNode.querySelector('.poptpnl'); if(pc){pc.textContent=money(po);pc.className='r num poptpnl '+(po>=0?'pos':'neg')}
+      }else{c.innerHTML='<span class="ltp">'+fmt(q.ltp)+'</span><span class="sub dim">'+stamp+'</span>'}
+      flash(c,'f'+c.dataset.fid+c.dataset.kind,q.ltp);
+    });
+    var a=document.getElementById('eqOpenPnl'),b=document.getElementById('opOpenPnl');
+    if(a&&eqAny){
+      var sE=0;document.querySelectorAll('.peqpnl').forEach(function(x){sE+=parseFloat(x.textContent.replace(/[₹,]/g,''))||0});a.textContent=money(sE);a.className='v num '+(sE>=0?'pos':'neg')}
+    if(b&&opAny){var sO=0;document.querySelectorAll('.poptpnl').forEach(function(x){sO+=parseFloat(x.textContent.replace(/[₹,]/g,''))||0});b.textContent=money(sO);b.className='v num '+(sO>=0?'pos':'neg')}
   }
   function load(){
-    fetch('/api/prices?s='+encodeURIComponent(syms.join(',')),{credentials:'same-origin'}).then(function(r){
+    fetch('/api/prices?s='+encodeURIComponent(syms.join(','))+'&f='+encodeURIComponent(fids.join(',')),{credentials:'same-origin'}).then(function(r){
       if(r.status===401){txt.textContent='Signed out — reload';dot.className='ldot';throw 'auth'}return r.json()}).then(function(j){
-      if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';dot.className='ldot';return}
-      isOpen=!!j.open; paint(j.prices||{});
+      if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';dot.className='ldot';later(60000);return}
+      isOpen=!!j.open; stamp=j.time; paint(j.prices||{},j.fno||{});
       txt.textContent=(j.open?'Live · ':'Market closed · ')+j.time; dot.className='ldot'+(j.open?' on':'');
       later(j.open?15000:300000);
     }).catch(function(e){if(e==='auth')return;txt.textContent='Reconnecting…';dot.className='ldot';later(20000)});
   }
   load();
   document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
+})();
+(function(){
+  var tabs=[].slice.call(document.querySelectorAll('#tabs a'));
+  function show(){
+    var t=(location.hash||'#swing').slice(1); if(!document.getElementById('tab-'+t))t='swing';
+    tabs.forEach(function(a){a.classList.toggle('on',a.dataset.t===t)});
+    document.querySelectorAll('.tab').forEach(function(d){d.classList.toggle('on',d.id==='tab-'+t)});
+  }
+  window.addEventListener('hashchange',show); show();
 })();
 (function(){
   var shown={{ (rep.time if rep else '')|tojson }}, busy={{ 'true' if busy else 'false' }};
@@ -549,7 +763,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 @app.get("/")
 def home():
     paper, psum, acct = paper_table()
-    return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running())
+    return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
+                                  sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS))
 
 
 @app.post("/run")

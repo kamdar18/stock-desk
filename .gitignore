@@ -11,3 +11,7 @@ dhan_scrip_master.csv
 scan_*.csv
 backtest_*.csv
 .env
+paper_equity.csv
+paper_options.csv
+nifty200.csv
+*.tmp
