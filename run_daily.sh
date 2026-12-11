@@ -1,5 +1,5 @@
 #!/bin/bash
-# Roj 3:45 PM (cron) ke website na button thi: G2 scan + paper hisaab
+# Roj 3:45 PM (cron) ke website na button thi: G2 scan + 15-day swing/options scan + paper hisaab
 cd "$(dirname "$0")"
 mkdir -p logs
 touch logs/.running
@@ -13,6 +13,9 @@ export PYTHONIOENCODING=utf-8
   echo "==================== $(date '+%Y-%m-%d %H:%M') ===================="
   ./venv/bin/python dhan_screener.py scan
   ./venv/bin/python dhan_screener.py paper
+  echo "---- 15-day equity swing + options ----"
+  ./venv/bin/python swing.py scan
+  ./venv/bin/python swing.py paper
 } >> logs/daily.log 2>&1
 # log nano rakhvo
 tail -n 5000 logs/daily.log > logs/.tmp && mv logs/.tmp logs/daily.log

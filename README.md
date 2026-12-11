@@ -1,15 +1,89 @@
-# StockDesk — NSE swing screener (Rit G2)
+# StockDesk — NSE swing screener + options + paper trading
 
-Dhan API thi Nifty 500 scan: Market → Sector → G2 reversal (tutela majboot Nifty 100 stock, volume sathe uchhalo),
-company score (yfinance) ane news chakasni, paper trading, ane password vali website.
+Website 4 tab ma:
 
-**Server par install / update (Ubuntu, root):**
-```
+| Tab | Shu batave |
+|---|---|
+| **Equity swing** | Nifty 200: 50 & 200 DMA upar, 20 EMA sudhi pullback, aaje bullish candle · sector Nifty karta majboot · 2 week ma kharab news nahi, 15 din ma results/event nahi · company (4 quarter profit, devu, promoter, pledge) · ₹1,000 risk, max ₹25,000/stock, 3-4 position, target 2× risk, qty = floor(1000 / (entry − SL)) |
+| **Equity options** | Upar na BUY stock mate: F&O che ke nahi, lot size, ~15 din cover kare evi expiry na ATM / ITM call premium, 1 lot no kharcho = max nuksan, break-even, ₹1,000 niyam karta ketla gana |
+| **Paper trading** | Be alag ledger: **Equity** ane **Options**, darek nu potanu P&L. Live bhav, bhav vanchyo e samay, SL/target sudhi nu antar |
+| **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
+
+Live bhav Dhan Data API thi (market quote + option chain). **Website ane swing code koi order mukta nathi** — fakt analysis ane paper trading.
+Salah nathi. Stop loss vagar trade nahi.
+
+## Dhan keys kya rahe che
+
+Fakt server par `/etc/stockdesk/env` ma (chmod 600). Code ke GitHub ma kyarey nahi. Namuno: [.env.example](.env.example).
+`setup.sh` pehli vaar Client ID / Access Token puchhe che; pachhi website na **Token** page thi badli shakay.
+Server par Nivesh (trade-pilot) hoy to `nivesh_sync.py` dar 30 minute token aapoaap le che.
+
+## DigitalOcean droplet par install / update
+
+Ubuntu, root tarike SSH karine:
+
+```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/kamdar18/stock-desk/main/install.sh)
 ```
-Website: `http://SERVER_IP:8600`. Roj Som-Shukra 3:45 PM e aapoaap scan.
-Dhan token: server par Nivesh (trade-pilot) hoy to `nivesh_sync.py` dar 30 minute aapoaap le che.
 
-Laptop par: `python dhan_screener.py scan | paper | check SYMBOL | backtest2`
+Aa ek j line navo code lave che (`git pull`), jaruri software install kare che, service (systemd `stockdesk`) restart kare che
+ane pehlo scan chalu kare che. Juno password, token ane paper trades rahe che.
 
-Salah nathi. Stop loss vagar trade nahi.
+Website: `http://SERVER_IP:8600` · Roj Som-Shukra 3:45 PM e aapoaap scan (G2 + swing + options + paper).
+
+### Haath thi kaam
+
+```bash
+systemctl restart stockdesk                  # website restart
+systemctl status stockdesk --no-pager        # chale che?
+journalctl -u stockdesk -n 50 --no-pager     # website ni bhool
+tail -n 80 /opt/stockdesk/logs/daily.log     # scan no log (website par "Logs" pan)
+cd /opt/stockdesk && sudo -u stock ./run_daily.sh   # scan atyare j
+```
+
+### HTTPS (browser ma "Not secure" dur karva)
+
+IP par sidhu HTTPS na male; ek domain/subdomain joie (jem ke `desk.example.com`).
+
+1. Domain na DNS ma **A record** → droplet no IP.
+2. Aa server par nginx pehle thi port 80 par che, etle navo server block (domain tamaru lakho):
+
+```bash
+cat > /etc/nginx/sites-available/stockdesk <<'EOF'
+server {
+    listen 80;
+    server_name desk.example.com;
+    location / {
+        proxy_pass http://127.0.0.1:8600;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+EOF
+ln -s /etc/nginx/sites-available/stockdesk /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+apt-get install -y certbot python3-certbot-nginx
+certbot --nginx -d desk.example.com
+```
+
+3. HTTPS chalu thai jay pachhi `/etc/stockdesk/env` ma `COOKIE_SECURE=1` umero ane `systemctl restart stockdesk`.
+   Pachhi port 8600 bahar thi bandh karo (ufw chalu hoy to `ufw delete allow 8600/tcp`; DigitalOcean Cloud Firewall hoy to tya thi).
+   Website `https://desk.example.com` par kholo.
+
+## Laptop par
+
+```bash
+python dhan_screener.py scan | paper | check SYMBOL | backtest2
+python swing.py scan      # 15-day swing + options (3:30 PM pachhi)
+python swing.py paper     # be paper ledger update
+python -m pytest -q tests # offline tests (internet ke keys vagar)
+```
+
+## Files
+
+- `swing_rules.py` — swing + options na badha niyam (network vagar, tests sathe)
+- `dhan_api.py` — Dhan Data API (quote, option chain) — fakt vanchvanu, order nahi
+- `swing_data.py` — news (Google News), results date (Yahoo/NSE), company (Yahoo, screener.in)
+- `swing.py` — scan + paper ledger (`paper_equity.csv`, `paper_options.csv`)
+- `web.py` — website · `dhan_screener.py` — G2 scan (juno `buy` command badlyo nathi)
