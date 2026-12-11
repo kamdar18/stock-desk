@@ -153,6 +153,9 @@ def option_candidate(picks, nifty_ok: bool = True):
 def _add_paper_entries(picks, today: str, nifty_ok: bool = True):
     eq, op = load_csv(EQ_FILE, EQ_COLS), load_csv(OPT_FILE, OPT_COLS)
     added = []
+    if guard_update(eq, op).get("paused"):
+        print("  safety stop is on: no new paper trades (press Resume on the site)")
+        return added
     opt_sym, opt_row, opt_note = option_candidate(picks, nifty_ok)
     for p in picks:
         if not p.get("take"):
@@ -180,6 +183,50 @@ def _add_paper_entries(picks, today: str, nifty_ok: bool = True):
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
     return added
+
+
+# ---------------------------------------------------------------- safety stop (paper drawdown)
+GUARD_FILE = HERE / "reports" / "paper_guard.json"
+
+
+def paper_value(eq, op) -> float:
+    """Rs 1 lakh + every equity and option paper P&L (closed: booked, open: at the last price)."""
+    pnl = sum(num(x) for x in eq.PnL) + sum(num(x) for x, st in zip(op.PnL, op.Status) if st != "CANCELLED")
+    return round(R.CAPITAL + pnl)
+
+
+def load_guard() -> dict:
+    try:
+        return json.loads(GUARD_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"peak": R.CAPITAL, "paused": False}
+
+
+def guard_update(eq, op, stamp: str | None = None) -> dict:
+    """Track the paper peak; pause new paper trades once the loss from the peak reaches R.DD_LIMIT.
+    The pause stays until Hardik presses Resume on the site (guard_resume)."""
+    g = load_guard()
+    value = paper_value(eq, op)
+    if not g.get("paused"):
+        g["peak"] = max(float(g.get("peak") or R.CAPITAL), value)
+    g.update(value=value, drawdown=round(float(g["peak"]) - value), limit=R.DD_LIMIT, at=stamp or now_str())
+    if not g.get("paused") and g["drawdown"] >= R.DD_LIMIT:
+        g.update(paused=True, since=g["at"])
+        print(f"  SAFETY STOP: paper is Rs {g['drawdown']:,} below its peak, new paper trades paused")
+    GUARD_FILE.parent.mkdir(exist_ok=True)
+    GUARD_FILE.write_text(json.dumps(g, indent=1), encoding="utf-8")
+    return g
+
+
+def guard_resume() -> dict:
+    """Resume after a safety stop: the current value becomes the new peak."""
+    with ledger_lock():
+        eq, op = load_csv(EQ_FILE, EQ_COLS), load_csv(OPT_FILE, OPT_COLS)
+        g = load_guard()
+        g.update(paused=False, peak=paper_value(eq, op), resumed=now_str())
+        GUARD_FILE.parent.mkdir(exist_ok=True)
+        GUARD_FILE.write_text(json.dumps(g, indent=1), encoding="utf-8")
+        return guard_update(eq, op)
 
 
 def report_rank():
@@ -255,6 +302,9 @@ def cmd_scan():
     if nifty is None:
         sys.exit("Nifty data not available from Dhan.")
     nifty_ret = R.pct_change(nifty.Close, R.SECTOR_LOOKBACK)
+    trend = R.nifty_trend(nifty.Close)
+    above50 = [bool(df.Close.iloc[-1] > df.Close.rolling(50).mean().iloc[-1]) for df in data.values() if len(df) >= 50]
+    breadth = sum(above50) / len(above50) if above50 else None
 
     peers = {}
     for s, df in data.items():
@@ -301,16 +351,22 @@ def cmd_scan():
         strict = all(c["status"] == R.PASS for c in (chart, sec, news, events, prof, debt, R.promoter_check(promo, 0.0)))
         plan = R.trade_plan(df)
         v, why = R.verdict(chart, sec, news, events, company, plan)
+        edge = (sec["sector_ret"] - sec["nifty_ret"]) if sec.get("sector_ret") is not None and sec.get("nifty_ret") is not None else None
+        score = R.pick_score(R.features(df, nifty.Close).iloc[-1], plan, edge, prof["status"], trend["above"], breadth)
         picks.append({"symbol": s, "company": names.get(s, s), "sector": ind, "verdict": v, "why": why,
                       "chart": chart, "sector_check": sec, "news": news, "events": events, "company_check": company,
-                      "all_pass": strict,
+                      "all_pass": strict, "score": score,
                       "plan": plan, "sec_id": ids.get(s)})
         time.sleep(0.3)
 
     order = {"BUY": 0, "BUY_VERIFY": 1, "SKIP": 2}
-    picks.sort(key=lambda p: (order.get(p["verdict"], 3), -(p["sector_check"].get("sector_ret") or -1)))
+    picks.sort(key=lambda p: (order.get(p["verdict"], 3), -p["score"]["score"]))
     eq = load_csv(EQ_FILE, EQ_COLS)
-    R.pick_slots(picks, *open_equity(eq))
+    R.select_by_score(picks, *open_equity(eq))
+    if R.NIFTY_FILTER and not trend["above"]:
+        for p in picks:
+            if p.get("take"):
+                p["take"], p["score_note"] = False, "Nifty under its 50 DMA: no new trades today"
 
     # ---- options for the BUY picks (Dhan option chain: 1 request every 3 s)
     try:
@@ -325,9 +381,10 @@ def cmd_scan():
         p["options"] = options_for(dd, p["symbol"], p["sec_id"], lot, p["plan"], today) if lot and p["sec_id"] \
             else {"fno": False}
 
-    trend = R.nifty_trend(nifty.Close)
     o_sym, o_row, o_note = option_candidate(picks, trend["above"])
-    rep = {"time": now_str(), "data_date": str(nifty.index[-1].date()), "nifty_1m": nifty_ret, "nifty_trend": trend,
+    rep = {"time": now_str(), "data_date": str(nifty.index[-1].date()), "nifty_1m": nifty_ret, "nifty_trend": trend, "breadth": breadth,
+           "score_rules": {"min_score": R.MIN_SCORE, "max_new": R.MAX_NEW_PER_DAY, "min_rr": R.MIN_RR_RESIST,
+                           "nifty_filter": R.NIFTY_FILTER, "approved": R.ACTIVE_OVERRIDES},
            "option_pick": {"symbol": o_sym, "strike": o_row and o_row["strike"], "note": o_note},
            "universe": len(uni), "rules": {"capital": R.CAPITAL, "risk": R.RISK_PER_TRADE, "max_per_stock": R.MAX_PER_STOCK,
                                            "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS,
@@ -421,6 +478,7 @@ def _cmd_paper():
                 close_option(op, i, px, why, today, stamp)
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
+    guard_update(eq, op, stamp)
     print(f"Swing paper updated {stamp}: equity open {int((eq.Status == 'OPEN').sum())}, "
           f"options open {int((op.Status == 'OPEN').sum())}")
 

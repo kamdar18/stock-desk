@@ -60,7 +60,16 @@ def build(today: date | None = None) -> dict:
     e = ledger_week(eq, a, b, "Symbol")
     o = ledger_week(op, a, b, "Contract")
     e["account"] = round(R.CAPITAL + e["realised_total"] + e["open_pnl"])
-    return {"time": swing.now_str(), "from": str(a), "to": str(b), "equity": e, "options": o}
+    rep = {"time": swing.now_str(), "from": str(a), "to": str(b), "equity": e, "options": o}
+    try:                                       # the self-check that ran just before (run_weekly.sh)
+        sc = json.loads((OUT.parent / "selfcheck.json").read_text(encoding="utf-8"))
+        now, best = sc["rows"][0], sc["rows"][sc["best"]]
+        rep["selfcheck"] = {"verdict": sc["verdict"], "suggested": sc["suggest"] is not None, "best": best["label"],
+                            "best_unseen_pnl": best["test"]["total_pnl"], "now_unseen_pnl": now["test"]["total_pnl"],
+                            "test_from": sc["test_from"], "test_to": sc["test_to"]}
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    return rep
 
 
 def _section(title: str, s: dict) -> list:
@@ -82,7 +91,14 @@ def text(rep: dict) -> str:
     lines = [f"StockDesk weekly paper report, {a:%d %b} to {b:%d %b %Y}", ""]
     lines += _section("EQUITY SWING", rep["equity"])
     lines.append(f"Account value: {T.inr(rep['equity']['account'])} (start {T.inr(R.CAPITAL)})")
-    lines += ["", *_section("EQUITY OPTIONS", rep["options"]), "", "Paper trading only, no orders placed."]
+    lines += ["", *_section("EQUITY OPTIONS", rep["options"])]
+    if rep.get("selfcheck"):
+        c = rep["selfcheck"]
+        lines += ["", "SELF-CHECK", c["verdict"],
+                  f"Unseen months P&L: rules now {T.inr(c['now_unseen_pnl'], True)}, {c['best']} {T.inr(c['best_unseen_pnl'], True)}"]
+        if c["suggested"]:
+            lines.append("Nothing changes until you press Use on the site's Backtest tab.")
+    lines += ["", "Paper trading only, no orders placed."]
     return "\n".join(lines)
 
 

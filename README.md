@@ -11,6 +11,9 @@ Website 4 tab ma:
 | **Option trade niyam** | Option trade ochha pan saara: fakt rank 1 no pick je badha check pass kare (pledge hath thi tapaasvanu) ane Nifty 50 DMA upar hoy tyare. Strike evo jeno stock target sudhi andaaje ₹3,000 nafo bane ane premium SL sudhi nu risk sauthi ochhu (₹1,000 niyam ma bese to e). Darek option ne premium **SL** (entry thi 33% niche) ane **target** (₹2,000-₹3,000 nafo vala premium), card par dekhay. **+₹3,000** e bandh (`TARGET`), premium SL e bandh (`SL`), nafo +₹2,000 thai ne pacho ₹2,000 aave to bandh (`TRAIL`). Stock na SL / target pan chalu. Bajar vakhte **dar minute** check. Badalvu hoy to env ma `SWING_OPT_SL_PCT`, `SWING_TRAIL_START`, `SWING_OPT_TARGET` |
 | **Live alert** | Bajar chalu hoy (9:15-3:30, Som-Shukra) tyare dar minute: paper stock SL ke target aave to paper trade e bhave bandh, eno option pan bandh. Watch list no stock trigger upar jaay, ke scan navo paper trade khole, to alert. Badha alert Paper trading tab ma dekhay che (Telegram jaruri nathi) |
 | **Backtest** | Equity swing na niyam chhella ~2 varas ma kevi chalya hot: trades, win rate, avg nafo/nuksan, max drawdown, kul P&L (₹1 lakh, ₹1,000 risk). News, results, company check ane options no itihas nathi etle e test nathi thata. Athvadiye ek vaar 3:45 PM na scan pachhi chale |
+| **Pick score** | Darek BUY pick ne 0-100 score: trend (50 DMA upar ane chadhto), Nifty ane sector karta 1 ane 3 mahina ni takat, pullback ma volume ochhu ane chadhta divase vadhu, upar na resistance sudhi jagya (entry thi 2× risk karta ochhi jagya hoy to pick skip), SL ATR (volatility) ne anusar, 4 quarter profit, ane bajar (Nifty 50 DMA upar, ketla stock 50 DMA upar). Fakt score **60 ke vadhu** vala ane divas na **vadhu ma vadhu 2** navo paper trade. Koi pick laayak na hoy to aaje koi trade nahi. Badalvu hoy to env ma `SWING_MIN_SCORE`, `SWING_MAX_NEW` |
+| **Weekly self-check** | Dar shanivare 9 AM: 6-7 niyam na variant (score cut, Nifty filter, holding days, target, resistance jagya) juna data par chakase, ane chhella 6 mahina (je data par tune nathi karyu) par kevi chalya e Backtest tab ma hamna na niyam ni baaju ma batave. Saru lage to **Use** dabavo; tame na dabavo tya sudhi kai badlatu nathi. "Back to default rules" thi pacha mul niyam |
+| **Safety stop** | Paper khato (equity + options) eni top value thi **₹10,000** niche jaay to nava paper trade bandh. Paper trading tab ma dekhay; **Resume** dabavo to pacha chalu. Badalvu hoy to env ma `SWING_DD_LIMIT` |
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
 
@@ -44,6 +47,7 @@ systemctl status stockdesk --no-pager        # chale che?
 journalctl -u stockdesk -n 50 --no-pager     # website ni bhool
 tail -n 80 /opt/stockdesk/logs/daily.log     # scan no log (website par "Logs" pan)
 cd /opt/stockdesk && sudo -u stock ./run_daily.sh   # scan atyare j
+cd /opt/stockdesk && sudo -u stock ./run_weekly.sh  # self-check + weekly report atyare j
 ```
 
 ### Telegram (marjiyat, haal bandh)

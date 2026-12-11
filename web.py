@@ -526,6 +526,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="now live" data-sym="{{ p.symbol }}" data-kind="swing" data-entry="{{ p.plan.entry }}" data-sl="{{ p.plan.stop }}" data-tgt="{{ p.plan.target }}"><span class="dim">Live price…</span></div>
  <div class="lvl"><div><span>Entry</span><b class="num">{{ p.plan.entry|inr }}</b></div><div><span>Stop loss</span><b class="num neg">{{ p.plan.stop|inr }}</b></div><div><span>Target 2×</span><b class="num pos">{{ p.plan.target|inr }}</b></div></div>
  <div class="meta"><span>Qty <b>{{ p.plan.qty }}</b></span><span>Uses <b>{{ p.plan.capital|inr }}</b></span><span>Risk <b class="neg">{{ p.plan.max_loss|inr }}</b></span><span>Reward <b class="pos">{{ p.plan.gain|inr }}</b></span></div>
+ {% if p.score %}<div class="meta" style="margin-top:8px"><span>Pick score <b class="{{ 'pos' if p.score.score >= min_score and p.score.ok else 'neg' }}">{{ p.score.score }}/100</b></span><span>cut {{ min_score|int }}</span>{% if p.score_note %}<span class="neg">{{ p.score_note }}</span>{% endif %}</div>
+ <div class="checks">{% for x in p.score.parts %}<div class="ck"><span class="chip {{ 'unk' if x.pts is none else 'ok' if x.pts >= x.max * 0.6 else 'no' }}">{{ x.name }} {{ '%g'|format(x.pts) if x.pts is not none else '–' }}/{{ x.max }}</span><span class="mut">{{ x.note }}</span></div>{% endfor %}</div>{% endif %}
  <div class="checks">{% for n,st,notes in p.checks %}<div class="ck"><span class="chip {{ 'ok' if st=='PASS' else 'no' if st=='FAIL' else 'unk' }}">{{ '✓' if st=='PASS' else '✕' if st=='FAIL' else '?' }} {{ n }}</span><span class="mut">{{ notes[:2]|join(' · ') }}</span></div>{% endfor %}</div>
  <div class="why mut">{{ p.why }}</div>
  </div>{% endfor %}</div>
@@ -572,6 +574,9 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>
 
 <div class="tab" id="tab-paper">
+{% if guard %}<section>{% if guard.paused %}<div class="why neg" style="margin-bottom:8px"><b>Safety stop is on</b> since {{ guard.since }}: paper is {{ guard.drawdown|inr }} below its peak {{ guard.peak|inr }} (limit {{ guard.limit|inr }}). No new paper trades until you resume; open trades keep their SL and target.
+<form method="post" action="/paper/resume" style="margin-top:8px"><button class="btn primary">Resume paper trading</button></form></div>
+{% else %}<div class="why mut" style="margin-bottom:8px">Safety stop: new paper trades pause if paper falls {{ guard.limit|inr }} below its peak · now {{ guard.drawdown|inr }} below the peak {{ guard.peak|inr }}</div>{% endif %}</section>{% endif %}
 {% if wk %}<section><div class="sh"><h2>This week · {{ wk.from }} to {{ wk.to }}</h2><p>Weekly report from {{ wk.time }} · made every Saturday 9 AM{% if tg_on %}, also sent to Telegram{% endif %}</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Equity · week P&amp;L</div><div class="v num {{ 'pos' if wk.equity.week_pnl>=0 else 'neg' }}">{{ wk.equity.week_pnl|inr }}</div><div class="s">{{ wk.equity.closed|length }} closed · {{ wk.equity.wins }} win · {{ wk.equity.opened|length }} opened</div></div>
@@ -580,6 +585,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% set wc = wk.equity.closed + wk.options.closed %}{% if wc %}<div class="tbl"><table><thead><tr><th>Trade</th><th>Exit</th><th>Reason</th><th class="r">P&amp;L</th></tr></thead><tbody>
 {% for t in wc %}<tr><td><b>{{ t.name }}</b></td><td data-l="Exit" class="num mut">{{ t.exit_date }}</td><td data-l="Reason"><span class="pill {{ t.reason }}">{{ t.reason }}</span></td><td data-l="P&amp;L" class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No paper trade closed this week.</div>{% endif %}
+{% if wk.selfcheck %}<div class="why {{ 'pos' if wk.selfcheck.suggested else 'mut' }}" style="margin-top:8px"><b>Self-check:</b> {{ wk.selfcheck.verdict }} Unseen months ({{ wk.selfcheck.test_from }} to {{ wk.selfcheck.test_to }}): rules now {{ wk.selfcheck.now_unseen_pnl|inr }}, {{ wk.selfcheck.best }} {{ wk.selfcheck.best_unseen_pnl|inr }}.{% if wk.selfcheck.suggested %} See the Backtest tab to approve it.{% endif %}</div>{% endif %}
 </section>{% endif %}
 <section><div class="sh"><h2>Alerts</h2><p>Live check every minute in market hours: stock SL and target close the paper trade (and its option), option SL, target and profit lock close the option · watch triggers · new entries{% if al and al.last_check %} · last check {{ al.last_check }}{% endif %}{% if tg_on %} · also sent to Telegram{% endif %}</p></div>
 {% if al and al.log %}<div class="tbl"><table><thead><tr><th>Time</th><th>Alert</th></tr></thead><tbody>
@@ -631,9 +637,20 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Avg win / avg loss</div><div class="v num"><span class="pos">{{ s.avg_win|inr if s.avg_win is not none else '–' }}</span> / <span class="neg">{{ s.avg_loss|inr if s.avg_loss is not none else '–' }}</span></div><div class="s">avg {{ s.avg_days }} days held</div></div>
  <div class="kpi"><div class="l">Max drawdown</div><div class="v num neg">{{ s.max_dd|inr }}</div><div class="s">{{ s.max_dd_pct }}% from the peak</div></div>
 </div>
-{% if bt.compare %}<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Option-quality filters on the stock side</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Profit factor</th><th class="r">P&amp;L</th><th class="r">Max drawdown</th></tr></thead><tbody>
+{% if bt.compare %}<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Before / after (same history)</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Profit factor</th><th class="r">P&amp;L</th><th class="r">Max drawdown</th></tr></thead><tbody>
 {% for c in bt.compare %}<tr><td><b>{{ c.label }}</b></td><td data-l="Trades" class="r num">{{ c.trades }}</td><td data-l="Win rate" class="r num">{{ c.win_rate if c.win_rate is not none else '–' }}%</td><td data-l="Profit factor" class="r num">{{ c.profit_factor if c.profit_factor is not none else '–' }}</td><td data-l="P&amp;L" class="r num {{ 'pos' if c.total_pnl>=0 else 'neg' }}">{{ c.total_pnl|inr }}</td><td data-l="Max drawdown" class="r num neg">{{ c.max_dd|inr }}</td></tr>{% endfor %}
 </tbody></table><div class="dim" style="font-size:11.5px;padding:6px 2px">Stock trades only: there are no old option prices, so the option SL, target and profit lock are not in this test.</div></div>{% endif %}
+{% if sc and sc.rows %}<div class="sh" style="margin-top:4px"><h2>Weekly self-check</h2><p>Each rule set is chosen on the older data (to {{ sc.train_to }}) and judged on {{ sc.test_from }} to {{ sc.test_to }}, months it was not chosen on · run {{ sc.time }}</p></div>
+<div class="why {{ 'pos' if sc.suggest is not none else 'mut' }}" style="margin-bottom:8px">{{ sc.verdict }}</div>
+<div class="tbl" style="margin-bottom:8px"><table><thead><tr><th>Rule set</th><th class="r">Older: trades · PF · P&amp;L</th><th class="r">Unseen: trades · PF · P&amp;L</th><th class="r">Unseen drawdown</th><th></th></tr></thead><tbody>
+{% for r in sc.rows %}<tr><td><b>{{ r.label }}</b>{% if loop.index0 == sc.suggest %} <span class="badge buy">suggested</span>{% endif %}<div class="dim" style="font-size:11.5px">score {{ r.rules.min_score|int }} · {{ r.rules.hold_days }} days · {{ r.rules.reward_risk }}R · room {{ r.rules.min_rr }}R · Nifty filter {{ 'on' if r.rules.nifty_filter else 'off' }}</div></td>
+<td data-l="Older" class="r num">{{ r.train.trades }} · {{ r.train.profit_factor if r.train.profit_factor is not none else '–' }} · <span class="{{ 'pos' if r.train.total_pnl>=0 else 'neg' }}">{{ r.train.total_pnl|inr }}</span></td>
+<td data-l="Unseen" class="r num">{{ r.test.trades }} · {{ r.test.profit_factor if r.test.profit_factor is not none else '–' }} · <span class="{{ 'pos' if r.test.total_pnl>=0 else 'neg' }}">{{ r.test.total_pnl|inr }}</span></td>
+<td data-l="Unseen drawdown" class="r num neg">{{ r.test.max_dd|inr }}</td>
+<td>{% if loop.index0 > 0 %}<form method="post" action="/rules/use"><input type="hidden" name="i" value="{{ loop.index0 }}"><button class="btn {{ 'primary' if loop.index0 == sc.suggest else '' }}">Use</button></form>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+<div class="why mut" style="margin-bottom:12px">Rules in use: {% if rules_ov %}<b>{{ rules_ov.label }}</b>, approved {{ rules_ov.approved_at }}{% else %}default{% endif %} · pick score cut {{ min_score|int }} · max {{ max_new|int }} new a day · room to resistance {{ min_rr }}R · {{ hold_days }} days · Nifty filter {{ 'on' if nifty_filter else 'off' }}. Changes start with the next scan.
+{% if rules_ov %}<form method="post" action="/rules/default" style="margin-top:6px"><button class="btn">Back to default rules</button></form>{% endif %}</div>
 {% if bt.path %}<div class="card" style="margin-bottom:12px"><div class="meta" style="margin-bottom:6px">Account value · low {{ bt.lo|inr }} · high {{ bt.hi|inr }}</div>
 <svg viewBox="0 0 600 150" preserveAspectRatio="none" style="width:100%;height:150px;display:block">{% if bt.base_y is not none %}<line x1="0" x2="600" y1="{{ bt.base_y }}" y2="{{ bt.base_y }}" stroke="#5d6a83" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke"/>{% endif %}
 <polyline points="{{ bt.path }}" fill="none" stroke="#818cf8" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
@@ -832,12 +849,43 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 
 @app.get("/")
 def home():
+    R.reload_overrides()
     paper, psum, acct = paper_table()
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
                                   tg_on=T.configured(read_env()), al=load_json("alerts_state.json"),
-                                  trail_start=R.TRAIL_START, opt_target=R.OPT_TARGET, opt_sl_pct=R.OPT_SL_PCT)
+                                  trail_start=R.TRAIL_START, opt_target=R.OPT_TARGET, opt_sl_pct=R.OPT_SL_PCT,
+                                  min_score=R.MIN_SCORE, max_new=R.MAX_NEW_PER_DAY, min_rr=R.MIN_RR_RESIST,
+                                  nifty_filter=R.NIFTY_FILTER, rules_ov=R.override_info(), sc=load_json("selfcheck.json"),
+                                  guard=load_json("paper_guard.json"))
+
+
+@app.post("/rules/use")
+def rules_use():
+    """Hardik approves one rule set from the weekly self-check."""
+    sc = load_json("selfcheck.json") or {}
+    try:
+        i = int(request.form.get("i", ""))
+        row = sc["rows"][i]
+    except (KeyError, IndexError, ValueError, TypeError):
+        return redirect("/")
+    if i > 0:
+        R.save_overrides(row["rules"], row["label"])
+    return redirect("/")
+
+
+@app.post("/rules/default")
+def rules_default():
+    R.clear_overrides()
+    return redirect("/")
+
+
+@app.post("/paper/resume")
+def paper_resume():
+    import swing
+    swing.guard_resume()
+    return redirect("/")
 
 
 @app.post("/run")

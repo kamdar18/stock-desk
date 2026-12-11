@@ -26,9 +26,31 @@ import pandas as pd
 PASS, FAIL, UNKNOWN = "PASS", "FAIL", "UNKNOWN"
 
 
-def _env_num(name, default):
+def _file_settings(path=None):
+    """SWING_* lines from the server's env file. The cron scripts only pass the Dhan keys on,
+    so without this a SWING_* setting there reached the website but not the scan or live checks."""
+    path = path or os.getenv("STOCKDESK_ENV", "/etc/stockdesk/env")
+    out = {}
     try:
-        return type(default)(os.getenv(name, default))
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                k, sep, v = line.strip().partition("=")
+                if sep and k.startswith("SWING_") and v.strip():
+                    out[k] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+_FILE_SETTINGS = _file_settings()
+
+
+def _env_num(name, default):
+    raw = os.getenv(name) or _FILE_SETTINGS.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        return type(default)(float(raw)) if isinstance(default, int) and not isinstance(default, bool) else type(default)(raw)
     except (TypeError, ValueError):
         return default
 
@@ -69,6 +91,84 @@ OPT_TARGET = _env_num("SWING_OPT_TARGET", 3000.0)     # ... and close the option
 OPT_SL_PCT = _env_num("SWING_OPT_SL_PCT", 33.0)       # premium SL: this % under the entry premium
 OPT_DELTA_MIN, OPT_DELTA_MAX = 0.3, 0.85              # strikes considered for the option trade
 NIFTY_DMA = 50                                        # option trades only while Nifty closes above its 50 DMA
+
+# ---- pick score (0-100): only the best picks become paper trades
+MIN_SCORE = _env_num("SWING_MIN_SCORE", 60.0)         # picks under this score are not taken
+MAX_NEW_PER_DAY = _env_num("SWING_MAX_NEW", 2)         # at most this many new paper trades a day
+MIN_RR_RESIST = 2.0                                   # room to the nearest resistance, in R (entry - SL)
+NIFTY_FILTER = False                                  # True: no new equity trades while Nifty is under its 50 DMA
+DD_LIMIT = _env_num("SWING_DD_LIMIT", 10_000.0)       # paper loss from the peak that pauses new paper trades
+
+RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules_override.json")
+TUNABLE = ("MIN_SCORE", "HOLD_DAYS", "REWARD_RISK", "NIFTY_FILTER", "MIN_RR_RESIST")
+
+
+def apply_overrides(path: str = RULES_FILE) -> dict:
+    """Rule values Hardik approved on the site (weekly self-check) replace the defaults above."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    used = {}
+    for k in TUNABLE:
+        if k in d.get("rules", {}):
+            v = d["rules"][k]
+            globals()[k] = type(globals()[k])(v)
+            used[k] = globals()[k]
+    return used
+
+
+DEFAULTS = {k: globals()[k] for k in TUNABLE}
+ACTIVE_OVERRIDES = apply_overrides()
+
+_KEYMAP = {"min_score": "MIN_SCORE", "hold_days": "HOLD_DAYS", "reward_risk": "REWARD_RISK",
+           "nifty_filter": "NIFTY_FILTER", "min_rr": "MIN_RR_RESIST"}
+
+
+def save_overrides(rules: dict, label: str, path: str | None = None) -> dict:
+    """Store a rule set Hardik approved (keys as in swing_backtest.current_rules) and use it now."""
+    import json
+    global ACTIVE_OVERRIDES
+    path = path or RULES_FILE
+    d = {"label": label, "approved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+         "rules": {_KEYMAP[k]: v for k, v in rules.items() if k in _KEYMAP}}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=1)
+    os.replace(tmp, path)
+    globals().update(DEFAULTS)
+    ACTIVE_OVERRIDES = apply_overrides(path)
+    return d
+
+
+def clear_overrides(path: str | None = None):
+    """Back to the default rules."""
+    global ACTIVE_OVERRIDES
+    try:
+        os.remove(path or RULES_FILE)
+    except FileNotFoundError:
+        pass
+    globals().update(DEFAULTS)
+    ACTIVE_OVERRIDES = {}
+
+
+def reload_overrides():
+    """Re-read the approved rules (each web worker and run sees the same file)."""
+    global ACTIVE_OVERRIDES
+    globals().update(DEFAULTS)
+    ACTIVE_OVERRIDES = apply_overrides(RULES_FILE)
+    return ACTIVE_OVERRIDES
+
+
+def override_info(path: str | None = None) -> dict:
+    import json
+    try:
+        with open(path or RULES_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
 
 
 # ---------------------------------------------------------------- 1. chart
@@ -234,13 +334,14 @@ def combine(*checks) -> dict:
 
 # ---------------------------------------------------------------- 5. trade plan
 def trade_plan(df: pd.DataFrame, entry: float | None = None, risk: float = RISK_PER_TRADE,
-               max_per_stock: float = MAX_PER_STOCK) -> dict:
+               max_per_stock: float = MAX_PER_STOCK, reward_risk: float | None = None) -> dict:
+    reward_risk = REWARD_RISK if reward_risk is None else reward_risk
     entry = float(entry if entry else df.Close.iloc[-1])
     stop = round(float(df.Low.iloc[-SWING_LOOKBACK:].min()) * (1 - STOP_BUFFER), 2)
     rps = entry - stop
     if rps <= 0:
         return {"ok": False, "notes": ["stop not below entry"], "entry": round(entry, 2), "stop": stop}
-    target = round(entry + REWARD_RISK * rps, 2)
+    target = round(entry + reward_risk * rps, 2)
     q_risk, q_cap = math.floor(risk / rps), math.floor(max_per_stock / entry)
     qty = min(q_risk, q_cap)
     notes, ok = [], True
@@ -286,6 +387,139 @@ def pick_slots(picks, open_count: int = 0, open_capital: float = 0.0):
             p["take"] = True
             used += p["plan"]["capital"]
             slots += 1
+    return picks
+
+
+# ---------------------------------------------------------------- pick score
+def features(df: pd.DataFrame, nifty_close: pd.Series | None = None) -> pd.DataFrame:
+    """Per-day inputs of the pick score (same code for the live scan and the backtest)."""
+    d = add_indicators(df)
+    c, h, lo, v = d.Close, d.High, d.Low, d.get("Volume", pd.Series(0.0, index=d.index)).astype(float)
+    out = pd.DataFrame(index=d.index)
+    out["close"], out["ema20"], out["sma50"], out["sma200"] = c, d.EMA20, d.SMA50, d.SMA200
+    out["slope50"] = d.SMA50 / d.SMA50.shift(20) - 1
+    out["r21"], out["r63"] = c / c.shift(21) - 1, c / c.shift(63) - 1
+    if nifty_close is not None:
+        n = nifty_close.reindex(d.index).ffill()
+        out["rs1"], out["rs3"] = out.r21 - (n / n.shift(21) - 1), out.r63 - (n / n.shift(63) - 1)
+    else:
+        out["rs1"] = out["rs3"] = float("nan")
+    up, dn = (c > c.shift(1)), (c < c.shift(1))
+    vu = (v.where(up, 0)).rolling(10).sum() / up.astype(float).rolling(10).sum()
+    vd = (v.where(dn, 0)).rolling(10).sum() / dn.astype(float).rolling(10).sum()
+    out["vol_ratio"] = (vd / vu).where((vu > 0) & (vd > 0))
+    tr = pd.concat([h - lo, (h - c.shift(1)).abs(), (lo - c.shift(1)).abs()], axis=1).max(axis=1)
+    out["atr"] = tr.rolling(14).mean()
+    out["resist"] = h.shift(1).rolling(60).max()
+    return out
+
+
+def _lin(x, lo, hi):
+    """0 at lo, 1 at hi (either direction), clipped."""
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return None
+    return max(0.0, min(1.0, (x - lo) / (hi - lo)))
+
+
+def _f(x):
+    try:
+        x = float(x)
+        return None if math.isnan(x) else x
+    except (TypeError, ValueError):
+        return None
+
+
+def pick_score(f, plan: dict, sector_edge=None, profit_status=None, nifty_up=None, breadth=None,
+               min_rr: float | None = None) -> dict:
+    """Score 0-100 from one row of features(). Parts with no data are left out and the rest is rescaled.
+    sector_edge: sector 1M return minus Nifty 1M. profit_status: PASS / FAIL / UNKNOWN (4-quarter trend).
+    nifty_up: Nifty above its 50 DMA. breadth: share of the universe above its own 50 DMA (0-1).
+    Returns {"score", "parts": [{name, pts, max, note}], "rr_resist", "ok", "why"}."""
+    min_rr = MIN_RR_RESIST if min_rr is None else min_rr
+    g = {k: _f(f.get(k)) if hasattr(f, "get") else None for k in
+         ("close", "ema20", "sma50", "sma200", "slope50", "rs1", "rs3", "vol_ratio", "atr", "resist")}
+    parts = []
+
+    def add(name, frac, mx, note):
+        parts.append({"name": name, "pts": None if frac is None else round(frac * mx, 1), "max": mx, "note": note})
+
+    c = g["close"] or plan.get("entry")
+    if None not in (c, g["ema20"], g["sma50"], g["sma200"]):
+        t = sum([c > g["ema20"], c > g["sma50"], c > g["sma200"], g["sma50"] > g["sma200"]]) / 4 * 0.8
+        t += 0.2 * (_lin(g["slope50"], 0.0, 0.03) or 0)
+        add("Trend", t, 20, f"50 DMA {'rising' if (g['slope50'] or 0) > 0 else 'flat/falling'} "
+                            f"{(g['slope50'] or 0) * 100:+.1f}% in 20 days")
+    else:
+        add("Trend", None, 20, "not enough history")
+    rs = [x for x in (_lin(g["rs1"], 0, 0.05), _lin(g["rs3"], 0, 0.10)) if x is not None]
+    if rs or sector_edge is not None:
+        se = _lin(sector_edge, 0, 0.03)
+        vals = [(x, w) for x, w in ((_lin(g["rs1"], 0, 0.05), 7), (_lin(g["rs3"], 0, 0.10), 7), (se, 6)) if x is not None]
+        frac = sum(x * w for x, w in vals) / sum(w for _, w in vals)
+        bits = [f"{lbl} {x * 100:+.1f}%" for lbl, x in (("stock vs Nifty 1M", g["rs1"]), ("3M", g["rs3"]),
+                                                       ("sector vs Nifty 1M", sector_edge)) if x is not None]
+        add("Strength vs Nifty", frac, 20, ", ".join(bits))
+    else:
+        add("Strength vs Nifty", None, 20, "no Nifty data")
+    vr = g["vol_ratio"]
+    add("Volume", None if vr is None else 1 - (_lin(vr, 0.7, 1.3) or 0), 15,
+        "no volume data" if vr is None else f"volume on down days {vr:.2f}x the up days"
+        + (" (quiet pullback)" if vr < 0.9 else " (selling on the dip)" if vr > 1.1 else ""))
+    rps = (plan.get("entry") or 0) - (plan.get("stop") or 0)
+    rr = None
+    if rps > 0 and g["resist"] is not None:
+        rr = (g["resist"] - plan["entry"]) / rps if g["resist"] > plan["entry"] * 1.005 else None
+    if rps > 0:
+        frac = 1.0 if rr is None or rr >= 3 else 0.0 if rr < min_rr else max(0.0, 0.5 + (rr - 2) / 2)
+        add("Room to resistance", frac, 20, "at its highs, no resistance above" if rr is None
+            else f"resistance {g['resist']:,.0f} = {rr:.1f}R above entry")
+    if rps > 0 and g["atr"]:
+        ra = rps / g["atr"]
+        frac = 1.0 if 1.0 <= ra <= 2.5 else 0.5 if 0.6 <= ra <= 3.5 else 0.0
+        add("SL vs volatility", frac, 10, f"SL {ra:.1f} ATR away" + ("" if frac == 1 else (" (tight)" if ra < 1 else " (wide)")))
+    if profit_status in (PASS, FAIL):
+        add("Earnings", 1.0 if profit_status == PASS else 0.0, 10, "4-quarter profit rising" if profit_status == PASS
+            else "4-quarter profit not rising")
+    reg = [(x, w) for x, w in ((None if nifty_up is None else float(nifty_up), 3), (_lin(breadth, 0.4, 0.6), 2)) if x is not None]
+    if reg:
+        add("Market", sum(x * w for x, w in reg) / sum(w for _, w in reg), 5,
+            ("Nifty above 50 DMA" if nifty_up else "Nifty under 50 DMA" if nifty_up is not None else "")
+            + (f", {breadth * 100:.0f}% of stocks above 50 DMA" if breadth is not None else ""))
+    have = [p for p in parts if p["pts"] is not None]
+    score = round(sum(p["pts"] for p in have) / sum(p["max"] for p in have) * 100) if have else 0
+    ok = rr is None or rr >= min_rr
+    why = "" if ok else f"resistance only {rr:.1f}R above entry (needs {min_rr:g}R)"
+    return {"score": score, "parts": parts, "rr_resist": None if rr is None else round(rr, 2), "ok": ok, "why": why}
+
+
+def select_by_score(picks, open_count: int = 0, open_capital: float = 0.0,
+                    min_score: float | None = None, max_new: int | None = None):
+    """Which BUY picks become paper trades: room to resistance OK, score >= min_score, best score first,
+    at most max_new a day, within the max positions and Rs 1 lakh (pick_slots). Sets take and score_note."""
+    min_score = MIN_SCORE if min_score is None else min_score
+    max_new = int(MAX_NEW_PER_DAY if max_new is None else max_new)
+    good = []
+    for p in picks:
+        p["take"] = False
+        if p.get("verdict") not in ("BUY", "BUY_VERIFY"):
+            continue
+        sc = p.get("score") or {}
+        if not sc.get("ok", True):
+            p["score_note"] = sc.get("why")
+        elif sc.get("score", 0) < min_score:
+            p["score_note"] = f"score {sc.get('score', 0)} under {min_score:g}"
+        else:
+            good.append(p)
+    good.sort(key=lambda p: -(p.get("score") or {}).get("score", 0))
+    pick_slots(good, open_count, open_capital)
+    n = 0
+    for p in good:
+        if p["take"]:
+            n += 1
+            if n > max_new:
+                p["take"], p["score_note"] = False, f"only {max_new} new trades a day"
+        else:
+            p["score_note"] = "no free slot or capital"
     return picks
 
 
@@ -410,13 +644,13 @@ def distance(ltp, level):
         return None
 
 
-def equity_exit(row: dict, bar: dict, held: int):
+def equity_exit(row: dict, bar: dict, held: int, hold_days: int | None = None):
     """Decide exit for one daily bar. Returns (price, reason) or None. SL checked first (worst case)."""
     if bar["Low"] <= row["SL"]:
         return min(bar["Open"], row["SL"]), "SL"
     if bar["High"] >= row["Target"]:
         return max(bar["Open"], row["Target"]), "TARGET"
-    if held >= HOLD_DAYS:
+    if held >= (HOLD_DAYS if hold_days is None else hold_days):
         return bar["Close"], "TIME"
     return None
 
