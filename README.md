@@ -17,6 +17,7 @@ Website 4 tab ma:
 | **Why not this stock?** | Equity swing tab ma koi pan Nifty 200 stock lakho (dakhla tarike BHARTIARTL): chhella scan ma kayo niyam ene bahar rakhyo e aankda sathe dekhay (pullback, breakout, sector, Nifty karta 1 ane 3 mahina, pick score, resistance). Aaje breakout thayela stock ni list pan |
 | **Breakout setup** | Biju setup: 50 ane 200 DMA upar, aaje no close chhella 20 divas na sauthi uncha close upar, 1.5× volume, majboot close, 20 EMA thi 8% karta vadhu door nahi. Backtest ma pullback ni baaju ma, ane shanivar na self-check ma "Breakout setup" ane "Pullback or breakout setup" tarike chakase. Tame **Use** na dabavo tya sudhi paper trade fakt pullback setup thi j |
 | **Backtest: trade kem bandh thaya** | Stop loss, target ane samay (15 divas) pramane ketla trade, win rate, sarerash ane kul P&L, ane saral bhasha ma su kharab che |
+| **Option expiry switch** | Paper trading tab par button: **Use next month expiry** dabavo to option trade aavta mahina ni expiry le (ochha ma ochha 30 divas door, jem ke 11 Dec e 26 Jan). Bandh hoy tyare juno niyam: aa mahina ni expiry jo 15 divas bachya hoy. Aavta scan thi lagu, khulla trade potani expiry rakhe |
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
 
