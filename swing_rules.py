@@ -65,7 +65,10 @@ OPT_MIN_DAYS = _env_num("OPT_MIN_DAYS", 15)           # expiry at least this man
 OPT_COST_PCT = 0.10                                   # rough per-side charges on premium
 MAX_OPEN_OPTIONS = _env_num("SWING_MAX_OPTIONS", 1)   # options paper: one trade at a time (top-ranked setup)
 TRAIL_START = _env_num("SWING_TRAIL_START", 2000.0)  # options paper: once P&L reaches this, lock it in
-TRAIL_GAP = _env_num("SWING_TRAIL_GAP", 1000.0)       # ... then the lock follows the peak P&L minus this
+OPT_TARGET = _env_num("SWING_OPT_TARGET", 3000.0)     # ... and close the option outright at this P&L
+OPT_SL_PCT = _env_num("SWING_OPT_SL_PCT", 33.0)       # premium SL: this % under the entry premium
+OPT_DELTA_MIN, OPT_DELTA_MAX = 0.3, 0.85              # strikes considered for the option trade
+NIFTY_DMA = 50                                        # option trades only while Nifty closes above its 50 DMA
 
 
 # ---------------------------------------------------------------- 1. chart
@@ -327,8 +330,19 @@ def _premium(o: dict):
     return round((b + a) / 2, 2) if b > 0 and a > 0 else None
 
 
+def option_levels(premium: float, units: float) -> dict:
+    """Premium SL, target premiums for +TRAIL_START and +OPT_TARGET P&L, and the Rs risk down to the SL."""
+    sl = round(premium * (1 - OPT_SL_PCT / 100), 2)
+    return {"sl_prem": sl, "tgt_lo": round(premium + TRAIL_START / units, 2),
+            "tgt_hi": round(premium + OPT_TARGET / units, 2), "risk_sl": round((premium - sl) * units)}
+
+
+_DELTA_GUESS = {"ITM": 0.6, "ATM": 0.5, "OTM": 0.4, "OTM2": 0.3}
+
+
 def call_rows(chain: dict, spot: float, lot: int, plan: dict | None = None, risk: float = RISK_PER_TRADE):
-    """ATM and one ITM call from a Dhan option chain `data` dict ({last_price, oc:{strike:{ce,pe}}})."""
+    """One ITM, the ATM and two OTM calls from a Dhan option chain `data` dict ({last_price, oc:{strike:{ce,pe}}}),
+    each with its premium SL / target levels and the rough option gain if the stock reaches its target."""
     oc = (chain or {}).get("oc") or {}
     strikes = sorted((float(k), v) for k, v in oc.items() if (v or {}).get("ce"))
     if not strikes or not spot:
@@ -338,7 +352,9 @@ def call_rows(chain: dict, spot: float, lot: int, plan: dict | None = None, risk
     itm = max((i for i, (k, _) in enumerate(strikes) if k < spot and i != atm_i), default=None,
               key=lambda i: strikes[i][0])
     if itm is not None:
-        picks.append(("ITM", itm))
+        picks.insert(0, ("ITM", itm))
+    above = [i for i, (k, _) in enumerate(strikes) if k > spot and i != atm_i][:2]
+    picks += list(zip(("OTM", "OTM2"), above))
     rows = []
     for kind, i in picks:
         k, v = strikes[i]
@@ -351,13 +367,38 @@ def call_rows(chain: dict, spot: float, lot: int, plan: dict | None = None, risk
         row = {"kind": kind, "strike": k, "premium": round(prem, 2), "lot": lot, "cost": cost, "max_loss": cost,
                "breakeven": round(k + prem, 2), "x_risk": round(cost / risk, 1) if risk else None,
                "iv": ce.get("implied_volatility"), "delta": delta, "oi": ce.get("oi"),
-               "bid": ce.get("top_bid_price"), "ask": ce.get("top_ask_price"), "security_id": ce.get("security_id")}
-        if plan and plan.get("stop") and delta:
+               "bid": ce.get("top_bid_price"), "ask": ce.get("top_ask_price"), "security_id": ce.get("security_id"),
+               **option_levels(prem, lot)}
+        if plan and plan.get("stop"):
+            d = abs(delta) if delta else _DELTA_GUESS[kind]
+            row["delta_est"] = not delta
             move = plan["entry"] - plan["stop"]
-            row["loss_at_sl_est"] = round(min(cost, abs(delta) * move * lot))   # rough, ignores theta/IV
-            row["gain_at_target_est"] = round(abs(delta) * (plan["target"] - plan["entry"]) * lot)
+            row["loss_at_sl_est"] = round(min(cost, d * move * lot))   # rough, ignores theta/IV
+            row["gain_at_target_est"] = round(d * (plan["target"] - plan["entry"]) * lot)
+            row["reaches_target"] = row["gain_at_target_est"] >= OPT_TARGET and OPT_DELTA_MIN <= d <= OPT_DELTA_MAX
         rows.append(row)
     return rows
+
+
+def choose_option(rows: list, risk: float = RISK_PER_TRADE):
+    """The call to paper-trade: among strikes whose rough gain at the stock target covers +OPT_TARGET,
+    the one inside the Rs risk rule (premium down to its SL), else the one with the smallest risk.
+    Returns (row or None, reason)."""
+    ok = [r for r in rows if r.get("reaches_target")]
+    if not ok:
+        return None, f"no strike can make ₹{OPT_TARGET:,.0f} before the stock target"
+    best = min(ok, key=lambda r: (r["risk_sl"] > risk, bool(r.get("delta_est")), r["risk_sl"]))
+    note = "inside" if best["risk_sl"] <= risk else f"{best['risk_sl'] / risk:.1f}x"
+    return best, f"risk to premium SL ₹{best['risk_sl']:,.0f} ({note} the ₹{risk:,.0f} rule)"
+
+
+def nifty_trend(close: pd.Series) -> dict:
+    """Nifty close vs its 50 DMA (option trades are skipped below it)."""
+    c = close.dropna()
+    if len(c) < NIFTY_DMA:
+        return {"above": True, "close": None, "dma": None}
+    dma = float(c.rolling(NIFTY_DMA).mean().iloc[-1])
+    return {"above": bool(c.iloc[-1] > dma), "close": round(float(c.iloc[-1]), 2), "dma": round(dma, 2)}
 
 
 # ---------------------------------------------------------------- paper helpers
@@ -381,21 +422,29 @@ def equity_exit(row: dict, bar: dict, held: int):
 
 
 def trail_floor(peak):
-    """Profit-lock floor (Rs of P&L) for a given peak P&L, or None before the lock starts."""
+    """Profit-lock floor (Rs of P&L) once the peak P&L has reached TRAIL_START, else None."""
     if peak is None or peak < TRAIL_START:
         return None
-    return max(TRAIL_START, peak - TRAIL_GAP)
+    return TRAIL_START
 
 
 def trail_step(pnl, peak=None, floor=None):
-    """One check of the option profit lock. Returns (peak, floor, hit). The floor never moves down;
-    hit means P&L fell back to the floor (a P&L sitting exactly on a fresh floor is not a hit)."""
+    """Update the peak P&L and the lock. Returns (peak, floor, hit): hit = P&L fell back to the lock."""
     peak = pnl if peak is None else max(peak, pnl)
     f = trail_floor(peak)
     if floor is not None:
         f = floor if f is None else max(f, floor)
     hit = f is not None and (pnl < f or (pnl <= f and peak > f))
     return peak, f, hit
+
+
+def option_exit(prem, entry, units, sl_prem=None, peak=None, floor=None):
+    """One live look at an open option. Returns (pnl, peak, floor, reason or None):
+    TARGET at +OPT_TARGET P&L, SL at the premium SL, TRAIL when P&L falls back to the +TRAIL_START lock."""
+    pnl = round((prem - entry) * units)
+    peak, floor, hit = trail_step(pnl, peak, floor)
+    why = "TARGET" if pnl >= OPT_TARGET else "SL" if sl_prem and prem <= sl_prem else "TRAIL" if hit else None
+    return pnl, peak, floor, why
 
 
 def net_pnl(entry, exit_px, qty, cost_pct=COST_PCT):

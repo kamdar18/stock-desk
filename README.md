@@ -8,8 +8,8 @@ Website 4 tab ma:
 | **Equity options** | Upar na BUY stock mate: F&O che ke nahi, lot size, ~15 din cover kare evi expiry na ATM / ITM call premium, 1 lot no kharcho = max nuksan, break-even, ₹1,000 niyam karta ketla gana |
 | **Paper trading** | Be alag ledger: **Equity** ane **Options**, darek nu potanu P&L. Live bhav, bhav vanchyo e samay, SL/target sudhi nu antar |
 | **Options paper niyam** | Ek same fakt **1 option trade** khulli (sauthi upar na rank valo setup, 1 lot ATM call). Stock SL ke target par jaay, 15 din thay, ke expiry no aagal no divas aave tyare option pan bandh. Vadhare khulla hoy to baaki na `CANCELLED` (P&L ₹0). Badalvu hoy to env ma `SWING_MAX_OPTIONS` |
-| **Option profit lock** | Khulla option no P&L **+₹2,000** thay etle trailing SL: nafo +₹2,000 thi niche aave to option bandh (`TRAIL`). Peak P&L ₹3,000 upar jaay to lock = peak − ₹1,000, lock kyarey niche na aave. Dar 5 minute check thay etle exit lock thi thodo niche pan thai shake. Equity na niyam same. Badalvu hoy to env ma `SWING_TRAIL_START`, `SWING_TRAIL_GAP` |
-| **Live alert** | Bajar chalu hoy (9:15-3:30, Som-Shukra) tyare dar 5 minute: paper stock SL ke target aave to paper trade e bhave bandh, eno option pan bandh. Watch list no stock trigger upar jaay, ke scan navo paper trade khole, to alert. Badha alert Paper trading tab ma dekhay che (Telegram jaruri nathi) |
+| **Option trade niyam** | Option trade ochha pan saara: fakt rank 1 no pick je badha check pass kare (pledge hath thi tapaasvanu) ane Nifty 50 DMA upar hoy tyare. Strike evo jeno stock target sudhi andaaje ₹3,000 nafo bane ane premium SL sudhi nu risk sauthi ochhu (₹1,000 niyam ma bese to e). Darek option ne premium **SL** (entry thi 33% niche) ane **target** (₹2,000-₹3,000 nafo vala premium), card par dekhay. **+₹3,000** e bandh (`TARGET`), premium SL e bandh (`SL`), nafo +₹2,000 thai ne pacho ₹2,000 aave to bandh (`TRAIL`). Stock na SL / target pan chalu. Bajar vakhte **dar minute** check. Badalvu hoy to env ma `SWING_OPT_SL_PCT`, `SWING_TRAIL_START`, `SWING_OPT_TARGET` |
+| **Live alert** | Bajar chalu hoy (9:15-3:30, Som-Shukra) tyare dar minute: paper stock SL ke target aave to paper trade e bhave bandh, eno option pan bandh. Watch list no stock trigger upar jaay, ke scan navo paper trade khole, to alert. Badha alert Paper trading tab ma dekhay che (Telegram jaruri nathi) |
 | **Backtest** | Equity swing na niyam chhella ~2 varas ma kevi chalya hot: trades, win rate, avg nafo/nuksan, max drawdown, kul P&L (₹1 lakh, ₹1,000 risk). News, results, company check ane options no itihas nathi etle e test nathi thata. Athvadiye ek vaar 3:45 PM na scan pachhi chale |
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
@@ -105,6 +105,6 @@ python -m pytest -q tests # offline tests (internet ke keys vagar)
 - `swing_data.py` — news (Google News), results date (Yahoo/NSE), company (Yahoo, screener.in)
 - `swing.py` — scan + paper ledger (`paper_equity.csv`, `paper_options.csv`)
 - `web.py` — website · `dhan_screener.py` — G2 scan (juno `buy` command badlyo nathi)
-- `live_alerts.py` + `run_live.sh` — bajar vakhte dar 5 minute SL / target / trigger check (alert site par)
+- `live_alerts.py` + `run_live.sh` — bajar vakhte dar minute SL / target / profit lock / trigger check (alert site par)
 - `swing_backtest.py` — Equity swing na niyam no backtest (`reports/swing_backtest.json`)
 - `weekly_report.py` + `run_weekly.sh` — shanivar no report · `telegram_notify.py` — Telegram (marjiyat)

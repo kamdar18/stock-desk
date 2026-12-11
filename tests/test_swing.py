@@ -113,8 +113,11 @@ CHAIN = {"last_price": 1131.0, "oc": {
 
 
 def test_call_rows_atm_itm_cost_breakeven():
-    rows = R.call_rows(CHAIN, 1131.0, 750, {"entry": 1131, "stop": 1109, "target": 1175})
-    atm, itm = rows
+    rows = {r["kind"]: r for r in R.call_rows(CHAIN, 1131.0, 750, {"entry": 1131, "stop": 1109, "target": 1175})}
+    atm, itm, otm = rows["ATM"], rows["ITM"], rows["OTM"]
+    assert sorted(rows) == ["ATM", "ITM", "OTM"] and otm["strike"] == 1140.0 and otm["delta_est"]
+    assert (atm["sl_prem"], atm["tgt_lo"], atm["tgt_hi"]) == (round(23.35 * 0.67, 2), round(23.35 + 2000 / 750, 2),
+                                                              round(23.35 + 3000 / 750, 2))
     assert (atm["kind"], atm["strike"], atm["cost"], atm["breakeven"]) == ("ATM", 1130.0, round(23.35 * 750), 1153.35)
     assert atm["x_risk"] == round(23.35 * 750 / 1000, 1)
     assert itm["kind"] == "ITM" and itm["strike"] == 1120.0
@@ -195,7 +198,7 @@ def test_add_paper_entries_equity_and_option(tmp_path, monkeypatch):
     monkeypatch.setattr(swing, "OPT_FILE", tmp_path / "o.csv")
     plan = {"entry": 1131, "stop": 1109, "target": 1175, "qty": 22, "capital": 24882}
     calls = R.call_rows(CHAIN, 1131, 750, plan)
-    picks = [{"symbol": "SBIN", "sector": "Financial Services", "take": True, "why": "all checks pass", "plan": plan,
+    picks = [{"symbol": "SBIN", "sector": "Financial Services", "take": True, "verdict": "BUY", "why": "all checks pass", "plan": plan,
               "options": {"fno": True, "expiry": "2026-12-29", "calls": calls}},
              {"symbol": "INFY", "take": False, "why": "", "plan": plan}]
     assert swing.add_paper_entries(picks, "2026-12-11") == ["SBIN"]
@@ -204,6 +207,8 @@ def test_add_paper_entries_equity_and_option(tmp_path, monkeypatch):
     o = pd.read_csv(tmp_path / "o.csv")
     assert len(e) == 1 and e.Status[0] == "OPEN" and e.Qty[0] == 22
     assert len(o) == 1 and o.Strike[0] == 1130 and o.SecurityId[0] == 222 and o.Cost[0] == round(23.35 * 750)
+    assert o.PremSL[0] == round(23.35 * 0.67, 2) and o.RiskSL[0] == round((23.35 - o.PremSL[0]) * 750)
+    assert "risk to premium SL" in o.Note[0]
 
 
 # ---------------------------------------------------------------- one option at a time
@@ -215,10 +220,34 @@ def test_only_top_ranked_pick_gets_an_option(tmp_path, monkeypatch):
     plan = {"entry": 1131, "stop": 1109, "target": 1175, "qty": 22, "capital": 24882}
     calls = R.call_rows(CHAIN, 1131, 750, plan)
     opt = {"fno": True, "expiry": "2026-12-29", "calls": calls}
-    picks = [{"symbol": s, "take": True, "why": "ok", "plan": plan, "options": opt} for s in ("AAA", "BBB", "CCC")]
+    picks = [{"symbol": s, "take": True, "verdict": "BUY", "why": "ok", "plan": plan, "options": opt} for s in ("AAA", "BBB", "CCC")]
     assert swing.add_paper_entries(picks, "2026-12-11") == ["AAA", "BBB", "CCC"]
     o = pd.read_csv(tmp_path / "o.csv")
     assert list(o.Symbol) == ["AAA"] and list(o.Status) == ["OPEN"]
+
+
+def test_option_only_for_best_pick_passing_every_check_and_nifty_above_50dma(tmp_path, monkeypatch):
+    import swing
+    monkeypatch.setattr(swing, "EQ_FILE", tmp_path / "e.csv")
+    monkeypatch.setattr(swing, "OPT_FILE", tmp_path / "o.csv")
+    monkeypatch.setattr(swing, "REPORT", tmp_path / "none.json")
+    plan = {"entry": 1131, "stop": 1109, "target": 1175, "qty": 22, "capital": 24882}
+    opt = {"fno": True, "expiry": "2026-12-29", "calls": R.call_rows(CHAIN, 1131, 750, plan)}
+    picks = [{"symbol": "AAA", "take": True, "verdict": "BUY_VERIFY", "why": "ok", "plan": plan, "options": opt},
+             {"symbol": "BBB", "take": True, "verdict": "BUY", "why": "ok", "plan": plan, "options": opt}]
+    assert swing.option_candidate(picks, nifty_ok=False)[0] is None
+    assert swing.option_candidate(picks)[0] == "BBB"
+    small = {"entry": 1131, "stop": 1109, "target": 1133, "qty": 22, "capital": 24882}     # stock target too near
+    near = [{**picks[1], "plan": small, "options": {**opt, "calls": R.call_rows(CHAIN, 1131, 750, small)}}]
+    assert swing.option_candidate(near)[0] is None and "before the stock target" in swing.option_candidate(near)[2]
+    swing.add_paper_entries(picks, "2026-12-11", nifty_ok=False)
+    assert not (tmp_path / "o.csv").exists() or pd.read_csv(tmp_path / "o.csv").empty
+    assert list(pd.read_csv(tmp_path / "e.csv").Symbol) == ["AAA", "BBB"]          # equity rules unchanged
+
+
+def test_nifty_trend():
+    up = pd.Series(range(100, 200), dtype=float)
+    assert R.nifty_trend(up)["above"] and not R.nifty_trend(up[::-1].reset_index(drop=True))["above"]
 
 
 def test_extra_open_options_are_cancelled_keeping_best_rank():

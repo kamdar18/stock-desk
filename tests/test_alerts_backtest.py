@@ -67,10 +67,10 @@ def test_sl_hit_closes_stock_and_option_once(files):
 
 def test_target_hit_and_price_between_only_updates(files):
     ledgers()
-    assert L.check(quotes(1150.0, 30.0), {"SBIN": "3045"}, stamp="2026-12-14 10:00") == []
+    assert L.check(quotes(1150.0, 25.0), {"SBIN": "3045"}, stamp="2026-12-14 10:00") == []
     eq, op = pd.read_csv(swing.EQ_FILE), pd.read_csv(swing.OPT_FILE)
     assert eq.Status[0] == "OPEN" and eq.LastPrice[0] == 1150.0 and eq.PnL[0] == round((1150 - 1131) * 22)
-    assert op.LastPrice[0] == 30.0
+    assert op.LastPrice[0] == 25.0 and op.Status[0] == "OPEN"
     msgs = L.check(quotes(1176.0, 41.0), {"SBIN": "3045"}, today="2026-12-15")
     assert pd.read_csv(swing.EQ_FILE).Status[0] == "TARGET" and "Target hit" in msgs[0][1]
 
@@ -256,38 +256,60 @@ def test_no_order_code_in_new_modules():
         assert "place_order" not in src and "/orders" not in src
 
 
-# ---------------------------------------------------------------- option profit lock (trailing SL)
-def test_trail_floor_rules():
+# ---------------------------------------------------------------- option exits: premium SL, +2k lock, +3k target
+def test_option_exit_rules():
     assert R.trail_floor(1999) is None and R.trail_floor(2000) == 2000 and R.trail_floor(2900) == 2000
-    assert R.trail_floor(3500) == 2500
-    peak, floor, hit = None, None, False
-    for pnl, want_floor, want_hit in ((1500, None, False), (2000, 2000, False), (2600, 2000, False),
-                                      (3800, 2800, False), (3000, 2800, False), (2790, 2800, True)):
-        peak, floor, hit = R.trail_step(pnl, peak, floor)
-        assert (floor, hit) == (want_floor, want_hit), pnl
-    assert peak == 3800
-    assert R.trail_step(2100, 2600, 2000)[2] is False and R.trail_step(2000, 2600, 2000)[2] is True
+    # entry 30, 100 units (like "@ 30 sl 20 tgt 50-60" with a Rs 2-3k aim)
+    lv = R.option_levels(30.0, 100)
+    assert lv == {"sl_prem": 20.1, "tgt_lo": 50.0, "tgt_hi": 60.0, "risk_sl": 990}
+    peak = floor = None
+    for prem, want in ((35, None), (50, None), (55, None), (50.5, None), (49.9, "TRAIL")):
+        pnl, peak, floor, why = R.option_exit(prem, 30.0, 100, lv["sl_prem"], peak, floor)
+        assert why == want, prem
+    assert R.option_exit(60.0, 30.0, 100, 20.1)[3] == "TARGET"
+    assert R.option_exit(20.0, 30.0, 100, 20.1)[3] == "SL"
+    assert R.option_exit(25.0, 30.0, 100, 20.1)[3] is None
 
 
-def test_live_check_closes_option_at_profit_lock_and_keeps_stock(files):
+def test_live_check_option_lock_target_and_sl(files):
     ledgers()                                   # 750 units, entry premium 23.35
     ids = {"SBIN": "3045"}
-    assert L.check(quotes(1140.0, 27.0), ids, today="2026-12-14") == []          # +2,738: lock at 2,000
+    assert L.check(quotes(1140.0, 26.5), ids, today="2026-12-14") == []          # +2,362: lock at +2,000
     op = pd.read_csv(swing.OPT_FILE)
-    assert op.Status[0] == "OPEN" and op.TrailFloor[0] == 2000 and op.PeakPnL[0] == round((27.0 - 23.35) * 750)
-    assert L.check(quotes(1150.0, 28.5), ids, today="2026-12-14") == []          # peak ~3,862: lock ~2,862
-    peak = round((28.5 - 23.35) * 750)
-    assert pd.read_csv(swing.OPT_FILE).TrailFloor[0] == peak - 1000
-    msgs = L.check(quotes(1145.0, 27.0), ids, today="2026-12-14", stamp="2026-12-14 12:10")  # +2,738 < lock
+    assert op.Status[0] == "OPEN" and op.TrailFloor[0] == 2000 and op.PremSL[0] == round(23.35 * 0.67, 2)
+    assert op.TgtHigh[0] == round(23.35 + 3000 / 750, 2)
+    msgs = L.check(quotes(1140.0, 25.9), ids, today="2026-12-14", stamp="2026-12-14 12:10")   # +1,912
     op, eq = pd.read_csv(swing.OPT_FILE), pd.read_csv(swing.EQ_FILE)
-    assert op.Status[0] == "TRAIL" and op.Exit[0] == 27.0 and eq.Status[0] == "OPEN"
-    assert op.PnL[0] == round((27.0 - 23.35) * 750 - R.OPT_COST_PCT / 100 * (27.0 + 23.35) * 750)
-    assert [k for k, _ in msgs] == ["trail|SBIN 1130 CE 2026-12-29|2026-12-11"] and "profit lock" in msgs[0][1]
+    assert op.Status[0] == "TRAIL" and op.Exit[0] == 25.9 and eq.Status[0] == "OPEN"
+    assert op.PnL[0] == round((25.9 - 23.35) * 750 - R.OPT_COST_PCT / 100 * (25.9 + 23.35) * 750)
+    assert [k for k, _ in msgs] == ["opttrail|SBIN 1130 CE 2026-12-29|2026-12-11"] and "profit lock" in msgs[0][1]
 
 
-def test_lock_floor_never_moves_down(files):
+def test_live_check_option_target_at_3k(files):
     ledgers()
-    L.check(quotes(1140.0, 28.5), {"SBIN": "3045"})
-    L.check(quotes(1140.0, 26.5), {"SBIN": "3045"})                               # +2,362 is below the ~2,862 lock
+    msgs = L.check(quotes(1150.0, 27.5), {"SBIN": "3045"}, today="2026-12-14")    # +3,112
     op = pd.read_csv(swing.OPT_FILE)
-    assert op.Status[0] == "TRAIL" and op.TrailFloor[0] == round((28.5 - 23.35) * 750) - 1000
+    assert op.Status[0] == "TARGET" and pd.read_csv(swing.EQ_FILE).Status[0] == "OPEN"
+    assert msgs[0][0].startswith("opttarget|") and "option target" in msgs[0][1]
+
+
+def test_live_check_option_premium_sl_keeps_stock(files):
+    ledgers()
+    msgs = L.check(quotes(1120.0, 15.0), {"SBIN": "3045"}, today="2026-12-14")    # stock above its SL
+    assert pd.read_csv(swing.OPT_FILE).Status[0] == "SL" and pd.read_csv(swing.EQ_FILE).Status[0] == "OPEN"
+    assert msgs[0][0].startswith("optsl|")
+
+
+def test_backtest_quality_variants():
+    data = {f"S{i}": random_stock(i) for i in range(12)}
+    sector_of = {s: ("IT" if i % 2 else "Auto") for i, s in enumerate(data)}
+    nifty = random_stock(99)
+    nifty["Close"] = 100.0
+    best = B.simulate(data, list(data), sector_of, nifty, top_only=True, max_pos=1)
+    spans = sorted((t["date"], t["exit_date"]) for t in best["trades"])
+    assert all(b[0] >= a[1] for a, b in zip(spans, spans[1:]))            # one open at a time
+    down = nifty.copy()
+    down["Close"] = [200.0 - i * 0.1 for i in range(len(down))]           # Nifty always under its 50 DMA
+    assert B.simulate(data, list(data), sector_of, down, nifty_filter=True)["trades"] == []
+    cmp = B.build_report(data, list(data), sector_of, nifty)["compare"]
+    assert [c["key"] for c in cmp] == ["now", "nifty", "best"] and cmp[0]["trades"] >= cmp[2]["trades"]
