@@ -1,0 +1,15 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+@pytest.fixture(autouse=True)
+def _private_state(tmp_path, monkeypatch):
+    """Tests never touch the real safety-stop file or approved-rules file."""
+    import swing
+    import swing_rules as R
+    monkeypatch.setattr(swing, "GUARD_FILE", tmp_path / "paper_guard.json")
+    monkeypatch.setattr(R, "RULES_FILE", str(tmp_path / "rules_override.json"))

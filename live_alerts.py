@@ -197,6 +197,12 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
                              f"No paper trade opened."))
         swing.save_csv(eq, swing.EQ_FILE)
         swing.save_csv(op, swing.OPT_FILE)
+        g_was = swing.load_guard().get("paused")
+        g = swing.guard_update(eq, op, stamp)
+        if g.get("paused") and not g_was:
+            msgs.append((f"guard|{g['since']}", f"StockDesk safety stop: paper trading is ₹{g['drawdown']:,} below its peak "
+                         f"(limit ₹{g['limit']:,.0f}). New paper trades are paused until you press Resume on the site. "
+                         f"Open trades keep their SL and target.\nPaper trading only, no order placed."))
     return msgs
 
 

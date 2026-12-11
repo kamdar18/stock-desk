@@ -49,11 +49,14 @@ def fake_modules(monkeypatch, tmp_path):
 
 def test_scan_then_paper(monkeypatch, tmp_path):
     fake_modules(monkeypatch, tmp_path)
+    monkeypatch.setattr(R, "MIN_RR_RESIST", 0.5)     # the fake chart's last high is only ~0.8R above entry
+    monkeypatch.setattr(R, "MIN_SCORE", 50.0)        # the fake stock scores in the 50s
     swing.cmd_scan()
     rep = json.loads((tmp_path / "swing_latest.json").read_text())
     sb = rep["picks"][0]
     assert sb["symbol"] == "SBIN" and sb["verdict"] == "BUY_VERIFY"        # pledge always needs a hand check
     assert sb["options"]["expiry"] in ("2026-12-29", "2026-12-15") and {c["kind"] for c in sb["options"]["calls"]} >= {"ATM", "ITM"}
+    assert 0 < sb["score"]["score"] <= 100 and {x["name"] for x in sb["score"]["parts"]} >= {"Trend", "Volume", "Market"}
     assert sb["all_pass"] is True                                           # only the pledge is left to check by hand
     assert rep["option_pick"]["symbol"] == "SBIN" and rep["nifty_trend"]["above"] is True   # fake Nifty rises slowly
     assert all(p["symbol"] != "TCS" for p in rep["picks"])                  # downtrend never reaches deep checks
@@ -90,3 +93,12 @@ def test_option_stays_open_while_its_stock_trade_is_open(monkeypatch, tmp_path):
 
 def test_option_closes_when_its_stock_hits_sl(monkeypatch, tmp_path):
     assert _paper_case(monkeypatch, tmp_path, low=1100.0) == "SL"
+
+
+def test_scan_skips_pick_with_resistance_too_close(monkeypatch, tmp_path):
+    fake_modules(monkeypatch, tmp_path)
+    swing.cmd_scan()                                  # default rule: 2R of room to the last high
+    rep = json.loads((tmp_path / "swing_latest.json").read_text())
+    sb = rep["picks"][0]
+    assert sb["take"] is False and "resistance only" in sb["score_note"]
+    assert not (tmp_path / "paper_equity.csv").exists() or pd.read_csv(tmp_path / "paper_equity.csv").empty

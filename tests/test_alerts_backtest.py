@@ -60,8 +60,8 @@ def test_sl_hit_closes_stock_and_option_once(files):
     eq, op = pd.read_csv(swing.EQ_FILE), pd.read_csv(swing.OPT_FILE)
     assert eq.Status[0] == "SL" and eq.Exit[0] == 1105.0 and eq.PnL[0] == R.net_pnl(1131, 1105, 22)
     assert op.Status[0] == "SL" and op.Exit[0] == 9.5
-    assert [k for k, _ in msgs] == ["exit|SBIN|2026-12-11|SL"]
-    assert "SL hit: SBIN" in msgs[0][1] and "Option SBIN 1130 CE" in msgs[0][1]
+    assert [k for k, _ in msgs] == ["exit|SBIN|2026-12-11|SL", "guard|2026-12-14 11:05"]   # -10.9k: safety stop
+    assert "SL hit: SBIN" in msgs[0][1] and "Option SBIN 1130 CE" in msgs[0][1] and "safety stop" in msgs[1][1]
     assert L.check(quotes(1100.0, 9.0), {"SBIN": "3045"}, today="2026-12-14") == []     # already closed
 
 
@@ -312,4 +312,86 @@ def test_backtest_quality_variants():
     down["Close"] = [200.0 - i * 0.1 for i in range(len(down))]           # Nifty always under its 50 DMA
     assert B.simulate(data, list(data), sector_of, down, nifty_filter=True)["trades"] == []
     cmp = B.build_report(data, list(data), sector_of, nifty)["compare"]
-    assert [c["key"] for c in cmp] == ["now", "nifty", "best"] and cmp[0]["trades"] >= cmp[2]["trades"]
+    assert [c["key"] for c in cmp] == ["old", "score", "nifty", "best"] and cmp[0]["trades"] >= cmp[1]["trades"] >= cmp[3]["trades"]
+
+
+# ---------------------------------------------------------------- pick score, self-check, safety stop
+def test_pick_score_rewards_quality_and_rejects_close_resistance():
+    df = uptrend_pullback()
+    plan = R.trade_plan(df)
+    f = R.features(df).iloc[-1]
+    good = R.pick_score(f, plan, sector_edge=0.03, profit_status="PASS", nifty_up=True, breadth=0.65, min_rr=0.5)
+    weak = R.pick_score(f, plan, sector_edge=0.0, profit_status="FAIL", nifty_up=False, breadth=0.3, min_rr=0.5)
+    assert good["ok"] and 0 < weak["score"] < good["score"] <= 100
+    assert {p["name"] for p in good["parts"]} == {"Trend", "Strength vs Nifty", "Volume", "Room to resistance",
+                                                  "SL vs volatility", "Earnings", "Market"}
+    strict = R.pick_score(f, plan, 0.03, "PASS", True, 0.65)               # default: needs 2R to the last high
+    assert not strict["ok"] and "resistance only" in strict["why"] and strict["rr_resist"] < 2
+    assert R.pick_score({}, plan)["score"] >= 0                             # no data never crashes
+
+
+def test_select_by_score_takes_best_two_above_cut():
+    plan = {"entry": 100, "stop": 95, "target": 110, "qty": 10, "capital": 1000}
+    picks = [{"symbol": s, "verdict": "BUY", "plan": plan, "score": {"score": sc, "ok": ok, "why": "close"}}
+             for s, sc, ok in (("A", 55, True), ("B", 70, True), ("C", 90, False), ("D", 80, True), ("E", 65, True))]
+    R.select_by_score(picks, min_score=60, max_new=2)
+    took = {p["symbol"] for p in picks if p["take"]}
+    assert took == {"D", "B"}
+    notes = {p["symbol"]: p.get("score_note", "") for p in picks}
+    assert "under 60" in notes["A"] and notes["C"] == "close" and "2 new trades a day" in notes["E"]
+
+
+def test_overrides_apply_and_clear(tmp_path):
+    path = str(tmp_path / "rules.json")
+    d = R.save_overrides({"min_score": 70, "hold_days": 10, "reward_risk": 2.5, "nifty_filter": True, "min_rr": 1.0},
+                         "Score cut 70", path)
+    assert R.MIN_SCORE == 70 and R.HOLD_DAYS == 10 and R.NIFTY_FILTER is True and R.override_info(path)["label"] == "Score cut 70"
+    assert d["rules"]["MIN_RR_RESIST"] == 1.0
+    R.clear_overrides(path)
+    assert R.MIN_SCORE == R.DEFAULTS["MIN_SCORE"] and R.HOLD_DAYS == R.DEFAULTS["HOLD_DAYS"] and not R.override_info(path)
+
+
+def test_self_check_judges_on_unseen_months():
+    data = {f"S{i}": random_stock(i) for i in range(12)}
+    sector_of = {s: ("IT" if i % 2 else "Auto") for i, s in enumerate(data)}
+    nifty = random_stock(99)
+    nifty["Close"] = 100.0
+    sc = B.self_check(data, list(data), sector_of, nifty, min_train_trades=1)
+    assert len(sc["rows"]) == 7 and sc["rows"][0]["label"] == "Rules now"
+    for r in sc["rows"]:
+        assert r["train"]["trades"] >= 0 and r["test"]["trades"] >= 0
+    assert sc["test_from"] > str(nifty.index[0].date()) and sc["verdict"]
+    if sc["suggest"] is not None:
+        b, n = sc["rows"][sc["suggest"]], sc["rows"][0]
+        assert b["test"]["total_pnl"] > n["test"]["total_pnl"]
+
+
+def test_safety_stop_pauses_entries_until_resume(files):
+    ledgers()
+    eq = swing.load_csv(swing.EQ_FILE, swing.EQ_COLS)
+    swing.put(eq, 0, ["Status", "PnL"], ["SL", "-10500"])
+    swing.save_csv(eq, swing.EQ_FILE)
+    g = swing.guard_update(eq, swing.load_csv(swing.OPT_FILE, swing.OPT_COLS))
+    assert g["paused"] and g["drawdown"] == 10500
+    plan = {"entry": 1131, "stop": 1109, "target": 1175, "qty": 22, "capital": 24882}
+    pick = [{"symbol": "INFY", "take": True, "verdict": "BUY", "why": "ok", "plan": plan}]
+    assert swing.add_paper_entries(pick, "2026-12-15") == []
+    g = swing.guard_resume()
+    assert not g["paused"] and g["peak"] == g["value"]
+    assert swing.add_paper_entries(pick, "2026-12-15") == ["INFY"]
+
+
+def test_settings_read_from_env_file(tmp_path, monkeypatch):
+    import swing_rules as R
+    f = tmp_path / "env"
+    f.write_text("DHAN_ACCESS_TOKEN=secret\nSWING_MIN_SCORE=70\nSWING_MAX_NEW='1'\nSWING_DD_LIMIT=\n")
+    got = R._file_settings(str(f))
+    assert got == {"SWING_MIN_SCORE": "70", "SWING_MAX_NEW": "1"}     # only SWING_ lines, empty skipped
+    monkeypatch.setattr(R, "_FILE_SETTINGS", got)
+    monkeypatch.delenv("SWING_MIN_SCORE", raising=False)
+    assert R._env_num("SWING_MIN_SCORE", 60.0) == 70.0
+    assert R._env_num("SWING_MAX_NEW", 2) == 1
+    assert R._env_num("SWING_DD_LIMIT", 10_000.0) == 10_000.0
+    monkeypatch.setenv("SWING_MIN_SCORE", "55")                          # process env wins
+    assert R._env_num("SWING_MIN_SCORE", 60.0) == 55.0
+    assert R._file_settings(str(tmp_path / "missing")) == {}

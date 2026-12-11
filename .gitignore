@@ -15,3 +15,4 @@ paper_equity.csv
 paper_options.csv
 nifty200.csv
 *.tmp
+rules_override.json

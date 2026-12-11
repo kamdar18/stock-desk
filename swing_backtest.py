@@ -11,6 +11,7 @@ are missing (survivorship bias). Entries are at the signal day's close.
 
     python swing_backtest.py             # writes reports/swing_backtest.json
     python swing_backtest.py --if-stale  # only if that file is older than 6 days (used by run_daily.sh)
+    python swing_backtest.py --selfcheck # weekly walk-forward check of rule changes -> reports/selfcheck.json
 """
 from __future__ import annotations
 
@@ -66,14 +67,41 @@ def sector_strength(data: dict, sector_of: dict, nifty_close: pd.Series) -> tupl
 
 
 # ---------------------------------------------------------------- portfolio simulation
-def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_filter: bool = False,
-             max_pos: int | None = None, top_only: bool = False) -> dict:
-    """nifty_filter: no new entries while Nifty closes under its 50 DMA. top_only: only the day's best-ranked
-    signal (strongest sector) may enter. max_pos: open trades allowed (default R.MAX_POSITIONS)."""
-    max_pos = R.MAX_POSITIONS if max_pos is None else max_pos
-    n_dma = nifty.Close.rolling(R.NIFTY_DMA).mean()
+def current_rules() -> dict:
+    """The rules in force now (defaults, or the set approved on the site)."""
+    return {"min_score": R.MIN_SCORE, "max_new": int(R.MAX_NEW_PER_DAY), "hold_days": int(R.HOLD_DAYS),
+            "reward_risk": float(R.REWARD_RISK), "min_rr": float(R.MIN_RR_RESIST), "nifty_filter": bool(R.NIFTY_FILTER)}
+
+
+def prepare(data: dict, universe, sector_of: dict, nifty: pd.DataFrame) -> dict:
+    """Signals, score inputs, sector strength and breadth, computed once for every variant."""
     sig = {s: chart_signals(data[s]) for s in universe if s in data and len(data[s]) >= 230}
     sec, nret = sector_strength(data, sector_of, nifty.Close)
+    feats = {s: R.features(data[s], nifty.Close) for s in sig}
+    above = pd.DataFrame({s: data[s].Close > data[s].Close.rolling(50).mean() for s in data}).reindex(nifty.index)
+    breadth = above.mean(axis=1)
+    return {"sig": sig, "sec": sec, "nret": nret, "feats": feats, "breadth": breadth,
+            "n_dma": nifty.Close.rolling(R.NIFTY_DMA).mean()}
+
+
+def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_filter: bool | None = None,
+             max_pos: int | None = None, top_only: bool = False, min_score="current", max_new: int | None = None,
+             hold_days: int | None = None, reward_risk: float | None = None, min_rr: float | None = None,
+             prep: dict | None = None) -> dict:
+    """Portfolio simulation of the equity rules. Defaults = the rules in force now (pick score on).
+    min_score=None: the old rules with no pick score (every signal ranked by sector strength).
+    nifty_filter: no new entries while Nifty closes under its 50 DMA. top_only: only the day's best signal.
+    max_pos: open trades allowed (default R.MAX_POSITIONS)."""
+    cur = current_rules()
+    min_score = cur["min_score"] if min_score == "current" else min_score
+    nifty_filter = cur["nifty_filter"] if nifty_filter is None else nifty_filter
+    max_new = cur["max_new"] if max_new is None else max_new
+    hold_days = cur["hold_days"] if hold_days is None else hold_days
+    reward_risk = cur["reward_risk"] if reward_risk is None else reward_risk
+    min_rr = cur["min_rr"] if min_rr is None else min_rr
+    max_pos = R.MAX_POSITIONS if max_pos is None else max_pos
+    pr = prep or prepare(data, universe, sector_of, nifty)
+    sig, sec, nret, feats, breadth, n_dma = pr["sig"], pr["sec"], pr["nret"], pr["feats"], pr["breadth"], pr["n_dma"]
     dates = nifty.index
     firsts = [v.index[R.SMA_LONG + R.HIGH_LOOKBACK + 1] for v in sig.values() if len(v) > R.SMA_LONG + R.HIGH_LOOKBACK + 1]
     open_pos, trades, curve = [], [], []
@@ -85,18 +113,18 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 continue
             bar = df.loc[dt]
             p["held"] += 1
-            hit = R.equity_exit({"SL": p["sl"], "Target": p["target"]}, bar, p["held"])
+            hit = R.equity_exit({"SL": p["sl"], "Target": p["target"]}, bar, p["held"], hold_days)
             if hit:
                 px, why = round(float(hit[0]), 2), hit[1]
                 pnl = R.net_pnl(p["entry"], px, p["qty"])
                 realised += pnl
-                trades.append({**{k: p[k] for k in ("symbol", "date", "entry", "sl", "target", "qty")},
+                trades.append({**{k: p[k] for k in ("symbol", "date", "entry", "sl", "target", "qty", "score")},
                                "exit_date": str(dt.date()), "exit": px, "reason": why,
                                "days": p["held"], "pnl": pnl})
                 open_pos.remove(p)
+        nifty_up = bool(nifty.Close.get(dt, 0) > n_dma.get(dt, float("inf")))
         cands = []
-        weak = nifty_filter and not (nifty.Close.get(dt, 0) > n_dma.get(dt, float("inf")))
-        for s, v in ([] if weak else sig.items()):                                   # entries at today's close
+        for s, v in ([] if nifty_filter and not nifty_up else sig.items()):
             if dt in v.index and v.loc[dt] and all(p["symbol"] != s for p in open_pos):
                 ind = sector_of.get(s)
                 sr = sec[ind].get(dt) if ind in sec else None
@@ -104,16 +132,35 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 sr = None if sr is None or (isinstance(sr, float) and math.isnan(sr)) else float(sr)
                 if sr is not None and nr is not None and not math.isnan(nr) and sr <= nr:
                     continue                                       # sector weaker than Nifty
-                cands.append((-(sr if sr is not None else -1), s))
-        for _, s in sorted(cands)[:1] if top_only else sorted(cands):
+                cands.append((-(sr if sr is not None else -1), s, sr, nr))
+        ranked = []
+        for key, s, sr, nr in sorted(cands):
+            plan = R.trade_plan(data[s].loc[:dt], reward_risk=reward_risk)
+            if not plan.get("ok"):
+                continue
+            sc = None
+            if min_score is not None:
+                edge = sr - nr if sr is not None and nr is not None and not math.isnan(nr) else None
+                b = breadth.get(dt)
+                b = None if b is None or (isinstance(b, float) and math.isnan(b)) else float(b)
+                res = R.pick_score(feats[s].loc[dt], plan, edge, None, nifty_up, b, min_rr=min_rr)
+                if not res["ok"] or res["score"] < min_score:
+                    continue
+                sc, key = res["score"], -res["score"]
+            ranked.append((key, s, plan, sc))
+        ranked.sort(key=lambda x: x[0])
+        if top_only:
+            ranked = ranked[:1]
+        if min_score is not None:
+            ranked = ranked[:max_new]
+        for _, s, plan, sc in ranked:
             used = sum(p["entry"] * p["qty"] for p in open_pos)
             if len(open_pos) >= max_pos:
                 break
-            plan = R.trade_plan(data[s].loc[:dt])
-            if not plan.get("ok") or used + plan["capital"] > R.CAPITAL:
+            if used + plan["capital"] > R.CAPITAL:
                 continue
             open_pos.append({"symbol": s, "date": str(dt.date()), "entry": plan["entry"], "sl": plan["stop"],
-                             "target": plan["target"], "qty": plan["qty"], "held": 0})
+                             "target": plan["target"], "qty": plan["qty"], "held": 0, "score": sc})
         unreal = sum((float(data[p["symbol"]].Close.get(dt, p["entry"])) - p["entry"]) * p["qty"] for p in open_pos)
         curve.append((str(dt.date()), round(R.CAPITAL + realised + unreal)))
     return {"trades": trades, "curve": curve,
@@ -159,36 +206,98 @@ def curve_points(curve: list, n: int = 120) -> list:
     return pts + [curve[-1]]
 
 
-VARIANTS = [("now", "Equity rules now (up to 4 open)", {}),
+VARIANTS = [("old", "Old rules: every signal, no pick score (up to 4 open)", {"min_score": None, "nifty_filter": False}),
+            ("score", "With the pick score (rules in force now)", {}),
             ("nifty", "+ skip days Nifty is under its 50 DMA", {"nifty_filter": True}),
             ("best", "+ only the day's best pick, 1 open at a time (like the option trade)",
              {"nifty_filter": True, "top_only": True, "max_pos": 1})]
 
 
-def compare(data, universe, sector_of, nifty) -> list:
-    """Same history, the option-quality filters added one by one (stock side only: no old option prices)."""
+def compare(data, universe, sector_of, nifty, prep=None) -> list:
+    """Same history, before and after the pick score, then the option-quality filters (stock side only)."""
+    prep = prep or prepare(data, universe, sector_of, nifty)
     out = []
     for key, label, kw in VARIANTS:
-        r = simulate(data, universe, sector_of, nifty, **kw)
+        r = simulate(data, universe, sector_of, nifty, prep=prep, **kw)
         out.append({"key": key, "label": label, **stats(r["trades"], r["curve"])})
     return out
 
 
+# ---------------------------------------------------------------- weekly self-check (walk-forward)
+SELF_FILE = swing.HERE / "reports" / "selfcheck.json"
+TEST_DAYS = 182          # the last ~6 months are kept unseen while choosing
+
+
+def candidate_rules() -> list:
+    """The rules now and five single changes to them."""
+    c = current_rules()
+    alt = [("Rules now", {}),
+           (f"Score cut {c['min_score'] + 10:g}", {"min_score": c["min_score"] + 10}),
+           (f"Score cut {c['min_score'] - 10:g}", {"min_score": c["min_score"] - 10}),
+           ("Nifty filter " + ("off" if c["nifty_filter"] else "on"), {"nifty_filter": not c["nifty_filter"]}),
+           (f"Hold {10 if c['hold_days'] != 10 else 15} days", {"hold_days": 10 if c["hold_days"] != 10 else 15}),
+           (f"Target {2.5 if c['reward_risk'] != 2.5 else 2.0:g}R", {"reward_risk": 2.5 if c["reward_risk"] != 2.5 else 2.0}),
+           (f"Room to resistance {1.0 if c['min_rr'] != 1.0 else 2.0:g}R", {"min_rr": 1.0 if c["min_rr"] != 1.0 else 2.0})]
+    return [{"label": lbl, "rules": {**c, **kw}} for lbl, kw in alt]
+
+
+def _split_stats(trades, curve, cut: str, part: str) -> dict:
+    tr = [t for t in trades if (t["date"] < cut) == (part == "train")]
+    cv = [x for x in curve if (x[0] < cut) == (part == "train")]
+    return stats(tr, cv)
+
+
+def self_check(data, universe, sector_of, nifty, prep=None, min_train_trades: int = 15) -> dict:
+    """Walk-forward: every candidate is run on the whole history; it is CHOSEN on the older part only
+    and JUDGED on the last TEST_DAYS it was not chosen on. A change is suggested only if it beat the
+    rules now on both parts. Nothing changes until Hardik approves it on the site."""
+    prep = prep or prepare(data, universe, sector_of, nifty)
+    end = nifty.index[-1]
+    cut = str((end - pd.Timedelta(days=TEST_DAYS)).date())
+    rows = []
+    for c in candidate_rules():
+        r = c["rules"]
+        sim = simulate(data, universe, sector_of, nifty, prep=prep, min_score=r["min_score"], max_new=r["max_new"],
+                       hold_days=r["hold_days"], reward_risk=r["reward_risk"], min_rr=r["min_rr"],
+                       nifty_filter=r["nifty_filter"])
+        rows.append({**c, "train": _split_stats(sim["trades"], sim["curve"], cut, "train"),
+                     "test": _split_stats(sim["trades"], sim["curve"], cut, "test")})
+
+    def key(row):
+        t = row["train"]
+        return (t["trades"] >= min_train_trades, t["profit_factor"] or 0, t["total_pnl"])
+    now, best = rows[0], max(rows, key=key)
+    better = best is not now and key(best) > key(now) and best["test"]["total_pnl"] > now["test"]["total_pnl"] \
+        and (best["test"]["profit_factor"] or 0) >= (now["test"]["profit_factor"] or 0)
+    return {"time": swing.now_str(), "train_to": cut, "test_from": cut, "test_to": str(end.date()),
+            "rows": rows, "best": rows.index(best), "suggest": rows.index(best) if better else None,
+            "verdict": (f"'{best['label']}' did better than the rules now on the older data and on the last "
+                        f"{TEST_DAYS // 30} months it was not chosen on." if better else
+                        "No change did better than the rules now on the unseen months. Keep the rules as they are.")}
+
+
 def build_report(data, universe, sector_of, nifty) -> dict:
-    res = simulate(data, universe, sector_of, nifty)
+    prep = prepare(data, universe, sector_of, nifty)
+    res = simulate(data, universe, sector_of, nifty, prep=prep)
     tr, cv = res["trades"], res["curve"]
     return {"time": swing.now_str(), "from": cv[0][0] if cv else None, "to": cv[-1][0] if cv else None,
             "universe": len(universe), "stats": stats(tr, cv), "years": by_year(tr), "curve": curve_points(cv),
             "recent": tr[-40:][::-1], "open": res["open"], "not_tested": NOT_TESTED,
-            "compare": compare(data, universe, sector_of, nifty),
+            "compare": compare(data, universe, sector_of, nifty, prep),
+            "score_rules": current_rules(),
             "rules": {"capital": R.CAPITAL, "risk": R.RISK_PER_TRADE, "max_per_stock": R.MAX_PER_STOCK,
                       "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS}}
 
 
-def main(if_stale: bool = False):
-    if if_stale and OUT.exists() and time.time() - OUT.stat().st_mtime < 6 * 86400 and '"compare"' in OUT.read_text():
-        print("Backtest is less than 6 days old, skipped.")
-        return
+def main(if_stale: bool = False, selfcheck: bool = False):
+    if if_stale and not selfcheck and OUT.exists() and time.time() - OUT.stat().st_mtime < 6 * 86400:
+        try:
+            same = json.loads(OUT.read_text(encoding="utf-8")).get("score_rules") == current_rules()
+        except ValueError:
+            same = False
+        if same:
+            print("Backtest is less than 6 days old and the rules did not change, skipped.")
+            return
     import os
     import dhan_screener as ds
     os.chdir(swing.HERE)
@@ -198,6 +307,16 @@ def main(if_stale: bool = False):
     data, nifty = ds.load_all(dhan, ids, 1100)        # same cache as today's scan
     if nifty is None:
         sys.exit("Nifty data not available from Dhan.")
+    if selfcheck:
+        sc = self_check(data, list(uni.Symbol), ds.SECTOR_OF, nifty)
+        SELF_FILE.parent.mkdir(exist_ok=True)
+        SELF_FILE.write_text(json.dumps(sc, default=str, indent=1), encoding="utf-8")
+        print(f"Self-check {sc['test_from']} to {sc['test_to']} (unseen): {sc['verdict']}")
+        for r in sc["rows"]:
+            print(f"  {r['label']}: older {r['train']['trades']} trades PF {r['train']['profit_factor']} "
+                  f"P&L {r['train']['total_pnl']:,} | unseen {r['test']['trades']} trades PF {r['test']['profit_factor']} "
+                  f"P&L {r['test']['total_pnl']:,}")
+        return
     rep = build_report(data, list(uni.Symbol), ds.SECTOR_OF, nifty)
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(rep, default=str, indent=1), encoding="utf-8")
@@ -211,5 +330,5 @@ def main(if_stale: bool = False):
 
 if __name__ == "__main__":
     t0 = datetime.now()
-    main(if_stale="--if-stale" in sys.argv)
+    main(if_stale="--if-stale" in sys.argv, selfcheck="--selfcheck" in sys.argv)
     print(f"  took {(datetime.now() - t0).seconds} s")
