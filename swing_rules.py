@@ -63,6 +63,7 @@ FINANCIAL_INDUSTRIES = {"Financial Services"}
 
 OPT_MIN_DAYS = _env_num("OPT_MIN_DAYS", 15)           # expiry at least this many calendar days away
 OPT_COST_PCT = 0.10                                   # rough per-side charges on premium
+MAX_OPEN_OPTIONS = _env_num("SWING_MAX_OPTIONS", 1)   # options paper: one trade at a time (top-ranked setup)
 
 
 # ---------------------------------------------------------------- 1. chart
