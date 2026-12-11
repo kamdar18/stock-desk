@@ -13,3 +13,4 @@ def _private_state(tmp_path, monkeypatch):
     import swing_rules as R
     monkeypatch.setattr(swing, "GUARD_FILE", tmp_path / "paper_guard.json")
     monkeypatch.setattr(R, "RULES_FILE", str(tmp_path / "rules_override.json"))
+    monkeypatch.setattr(swing, "ALL_FILE", tmp_path / "swing_all.json")

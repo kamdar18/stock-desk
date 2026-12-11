@@ -54,6 +54,24 @@ def chart_signals(df: pd.DataFrame) -> pd.Series:
     return (trend & pull & candle & valid).fillna(False)
 
 
+def breakout_signals(df: pd.DataFrame) -> pd.Series:
+    """True on days where R.breakout_check(df up to that day) would PASS."""
+    d = R.add_indicators(df)
+    c, h, lo, ema, s50, s200 = d.Close, d.High, d.Low, d.EMA20, d.SMA50, d.SMA200
+    trend = (c > s50) & (s50 > s200)
+    brk = c > c.shift(1).rolling(R.BREAKOUT_BARS).max()
+    if "Volume" in d:
+        v = d.Volume.astype(float)
+        vol = v >= R.BREAKOUT_VOL * v.shift(1).rolling(R.BREAKOUT_BARS).mean()
+    else:
+        vol = pd.Series(False, index=d.index)
+    rng = h - lo
+    pos = ((c - lo) / rng).where(rng > 0, 0.0)
+    calm = c / ema - 1 <= R.MAX_STRETCH
+    valid = s200.notna().cumsum() >= R.BREAKOUT_BARS + 2
+    return (trend & brk & vol & (pos >= R.BULL_CLOSE_POS) & calm & valid).fillna(False)
+
+
 def sector_strength(data: dict, sector_of: dict, nifty_close: pd.Series) -> tuple[pd.DataFrame, pd.Series]:
     """Per date: median 1-month return of each industry (>= 3 stocks) and Nifty's 1-month return."""
     rets = pd.DataFrame({s: df.Close / df.Close.shift(R.SECTOR_LOOKBACK) - 1 for s, df in data.items()})
@@ -70,24 +88,26 @@ def sector_strength(data: dict, sector_of: dict, nifty_close: pd.Series) -> tupl
 def current_rules() -> dict:
     """The rules in force now (defaults, or the set approved on the site)."""
     return {"min_score": R.MIN_SCORE, "max_new": int(R.MAX_NEW_PER_DAY), "hold_days": int(R.HOLD_DAYS),
-            "reward_risk": float(R.REWARD_RISK), "min_rr": float(R.MIN_RR_RESIST), "nifty_filter": bool(R.NIFTY_FILTER)}
+            "reward_risk": float(R.REWARD_RISK), "min_rr": float(R.MIN_RR_RESIST), "nifty_filter": bool(R.NIFTY_FILTER),
+            "setup": R.SETUP}
 
 
 def prepare(data: dict, universe, sector_of: dict, nifty: pd.DataFrame) -> dict:
     """Signals, score inputs, sector strength and breadth, computed once for every variant."""
     sig = {s: chart_signals(data[s]) for s in universe if s in data and len(data[s]) >= 230}
+    brk = {s: breakout_signals(data[s]) for s in sig}
     sec, nret = sector_strength(data, sector_of, nifty.Close)
     feats = {s: R.features(data[s], nifty.Close) for s in sig}
     above = pd.DataFrame({s: data[s].Close > data[s].Close.rolling(50).mean() for s in data}).reindex(nifty.index)
     breadth = above.mean(axis=1)
-    return {"sig": sig, "sec": sec, "nret": nret, "feats": feats, "breadth": breadth,
+    return {"sig": sig, "brk": brk, "sec": sec, "nret": nret, "feats": feats, "breadth": breadth,
             "n_dma": nifty.Close.rolling(R.NIFTY_DMA).mean()}
 
 
 def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_filter: bool | None = None,
              max_pos: int | None = None, top_only: bool = False, min_score="current", max_new: int | None = None,
              hold_days: int | None = None, reward_risk: float | None = None, min_rr: float | None = None,
-             prep: dict | None = None) -> dict:
+             prep: dict | None = None, setup: str | None = None) -> dict:
     """Portfolio simulation of the equity rules. Defaults = the rules in force now (pick score on).
     min_score=None: the old rules with no pick score (every signal ranked by sector strength).
     nifty_filter: no new entries while Nifty closes under its 50 DMA. top_only: only the day's best signal.
@@ -99,9 +119,18 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
     hold_days = cur["hold_days"] if hold_days is None else hold_days
     reward_risk = cur["reward_risk"] if reward_risk is None else reward_risk
     min_rr = cur["min_rr"] if min_rr is None else min_rr
+    setup = cur["setup"] if setup is None else setup
     max_pos = R.MAX_POSITIONS if max_pos is None else max_pos
     pr = prep or prepare(data, universe, sector_of, nifty)
-    sig, sec, nret, feats, breadth, n_dma = pr["sig"], pr["sec"], pr["nret"], pr["feats"], pr["breadth"], pr["n_dma"]
+    sec, nret, feats, breadth, n_dma = pr["sec"], pr["nret"], pr["feats"], pr["breadth"], pr["n_dma"]
+    pull, brk = pr["sig"], pr.get("brk") or {}
+    if setup == "breakout":
+        sig, kind = brk, {s: "breakout" for s in brk}
+    elif setup == "both":
+        sig = {s: pull[s] | brk[s].reindex(pull[s].index, fill_value=False) if s in brk else pull[s] for s in pull}
+        kind = None
+    else:
+        sig, kind = pull, {s: "pullback" for s in pull}
     dates = nifty.index
     firsts = [v.index[R.SMA_LONG + R.HIGH_LOOKBACK + 1] for v in sig.values() if len(v) > R.SMA_LONG + R.HIGH_LOOKBACK + 1]
     open_pos, trades, curve = [], [], []
@@ -118,7 +147,7 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 px, why = round(float(hit[0]), 2), hit[1]
                 pnl = R.net_pnl(p["entry"], px, p["qty"])
                 realised += pnl
-                trades.append({**{k: p[k] for k in ("symbol", "date", "entry", "sl", "target", "qty", "score")},
+                trades.append({**{k: p[k] for k in ("symbol", "date", "entry", "sl", "target", "qty", "score", "setup")},
                                "exit_date": str(dt.date()), "exit": px, "reason": why,
                                "days": p["held"], "pnl": pnl})
                 open_pos.remove(p)
@@ -159,8 +188,9 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 break
             if used + plan["capital"] > R.CAPITAL:
                 continue
+            how = kind[s] if kind else ("pullback" if dt in pull[s].index and pull[s].loc[dt] else "breakout")
             open_pos.append({"symbol": s, "date": str(dt.date()), "entry": plan["entry"], "sl": plan["stop"],
-                             "target": plan["target"], "qty": plan["qty"], "held": 0, "score": sc})
+                             "target": plan["target"], "qty": plan["qty"], "held": 0, "score": sc, "setup": how})
         unreal = sum((float(data[p["symbol"]].Close.get(dt, p["entry"])) - p["entry"]) * p["qty"] for p in open_pos)
         curve.append((str(dt.date()), round(R.CAPITAL + realised + unreal)))
     return {"trades": trades, "curve": curve,
@@ -198,6 +228,41 @@ def by_year(trades: list) -> list:
              "pnl": round(sum(t["pnl"] for t in v))} for y, v in sorted(out.items())]
 
 
+REASON_NAMES = {"SL": "Stop loss", "TARGET": "Target", "TIME": "Time (held to the day limit)"}
+
+
+def by_reason(trades: list) -> list:
+    """Where the money is made and lost: count, win rate, average and total P&L per exit reason."""
+    out = {}
+    for t in trades:
+        out.setdefault(t["reason"], []).append(t["pnl"])
+    rows = [{"reason": k, "label": REASON_NAMES.get(k, k), "trades": len(v),
+             "share": round(len(v) / len(trades) * 100) if trades else 0,
+             "win_rate": round(sum(x > 0 for x in v) / len(v) * 100), "avg_pnl": round(sum(v) / len(v)),
+             "total_pnl": round(sum(v))} for k, v in out.items()]
+    return sorted(rows, key=lambda r: -r["trades"])
+
+
+def exit_findings(rows: list, s: dict) -> list:
+    """Plain-word reading of the exit breakdown."""
+    d = {r["reason"]: r for r in rows}
+    n = sum(r["trades"] for r in rows)
+    notes = []
+    if not n:
+        return ["No trades in the backtest."]
+    sl, tg, tm = d.get("SL"), d.get("TARGET"), d.get("TIME")
+    if sl and sl["share"] >= 50:
+        notes.append(f"{sl['share']}% of trades end at the stop loss: entries are often too early or the SL too tight.")
+    if tg and tg["share"] < 25:
+        notes.append(f"Only {tg['share']}% reach the 2x target: the target may be too far for the holding days.")
+    if tm and tm["share"] >= 30:
+        notes.append(f"{tm['share']}% run out of days (average {tm['avg_pnl']:+,} each): the move is slow after entry.")
+    be = 1 / (1 + float(R.REWARD_RISK)) * 100
+    if s.get("win_rate") is not None:
+        notes.append(f"Win rate {s['win_rate']}% against about {be:.0f}% needed to break even at a 2x target before costs.")
+    return notes
+
+
 def curve_points(curve: list, n: int = 120) -> list:
     if len(curve) <= n:
         return curve
@@ -210,7 +275,9 @@ VARIANTS = [("old", "Old rules: every signal, no pick score (up to 4 open)", {"m
             ("score", "With the pick score (rules in force now)", {}),
             ("nifty", "+ skip days Nifty is under its 50 DMA", {"nifty_filter": True}),
             ("best", "+ only the day's best pick, 1 open at a time (like the option trade)",
-             {"nifty_filter": True, "top_only": True, "max_pos": 1})]
+             {"nifty_filter": True, "top_only": True, "max_pos": 1}),
+            ("breakout", "Breakout setup instead (new 20-day closing high on volume)", {"setup": "breakout"}),
+            ("both", "Pullback or breakout", {"setup": "both"})]
 
 
 def compare(data, universe, sector_of, nifty, prep=None) -> list:
@@ -219,7 +286,7 @@ def compare(data, universe, sector_of, nifty, prep=None) -> list:
     out = []
     for key, label, kw in VARIANTS:
         r = simulate(data, universe, sector_of, nifty, prep=prep, **kw)
-        out.append({"key": key, "label": label, **stats(r["trades"], r["curve"])})
+        out.append({"key": key, "label": label, **stats(r["trades"], r["curve"]), "exits": by_reason(r["trades"])})
     return out
 
 
@@ -238,6 +305,8 @@ def candidate_rules() -> list:
            (f"Hold {10 if c['hold_days'] != 10 else 15} days", {"hold_days": 10 if c["hold_days"] != 10 else 15}),
            (f"Target {2.5 if c['reward_risk'] != 2.5 else 2.0:g}R", {"reward_risk": 2.5 if c["reward_risk"] != 2.5 else 2.0}),
            (f"Room to resistance {1.0 if c['min_rr'] != 1.0 else 2.0:g}R", {"min_rr": 1.0 if c["min_rr"] != 1.0 else 2.0})]
+    alt += [(f"{x.capitalize()} setup" if x != "both" else "Pullback or breakout setup", {"setup": x})
+            for x in R.SETUPS if x != c["setup"]]
     return [{"label": lbl, "rules": {**c, **kw}} for lbl, kw in alt]
 
 
@@ -259,7 +328,7 @@ def self_check(data, universe, sector_of, nifty, prep=None, min_train_trades: in
         r = c["rules"]
         sim = simulate(data, universe, sector_of, nifty, prep=prep, min_score=r["min_score"], max_new=r["max_new"],
                        hold_days=r["hold_days"], reward_risk=r["reward_risk"], min_rr=r["min_rr"],
-                       nifty_filter=r["nifty_filter"])
+                       nifty_filter=r["nifty_filter"], setup=r["setup"])
         rows.append({**c, "train": _split_stats(sim["trades"], sim["curve"], cut, "train"),
                      "test": _split_stats(sim["trades"], sim["curve"], cut, "test")})
 
@@ -282,6 +351,7 @@ def build_report(data, universe, sector_of, nifty) -> dict:
     tr, cv = res["trades"], res["curve"]
     return {"time": swing.now_str(), "from": cv[0][0] if cv else None, "to": cv[-1][0] if cv else None,
             "universe": len(universe), "stats": stats(tr, cv), "years": by_year(tr), "curve": curve_points(cv),
+            "exits": by_reason(tr), "findings": exit_findings(by_reason(tr), stats(tr, cv)),
             "recent": tr[-40:][::-1], "open": res["open"], "not_tested": NOT_TESTED,
             "compare": compare(data, universe, sector_of, nifty, prep),
             "score_rules": current_rules(),
@@ -323,6 +393,10 @@ def main(if_stale: bool = False, selfcheck: bool = False):
     s = rep["stats"]
     print(f"Backtest {rep['from']} to {rep['to']}: {s['trades']} trades, win {s['win_rate']}%, "
           f"P&L {s['total_pnl']:,} ({s['return_pct']}%), max drawdown {s['max_dd']:,}")
+    for e in rep["exits"]:
+        print(f"  exit {e['label']}: {e['trades']} trades ({e['share']}%), avg {e['avg_pnl']:,}, total {e['total_pnl']:,}")
+    for n in rep["findings"]:
+        print(f"  - {n}")
     for c in rep["compare"]:
         print(f"  {c['label']}: {c['trades']} trades, win {c['win_rate']}%, P&L {c['total_pnl']:,}, "
               f"profit factor {c['profit_factor']}, max drawdown {c['max_dd']:,}")

@@ -99,8 +99,15 @@ MIN_RR_RESIST = 2.0                                   # room to the nearest resi
 NIFTY_FILTER = False                                  # True: no new equity trades while Nifty is under its 50 DMA
 DD_LIMIT = _env_num("SWING_DD_LIMIT", 10_000.0)       # paper loss from the peak that pauses new paper trades
 
+# ---- setups: "pullback" (20 EMA dip, the rules so far), "breakout" (new 20-day closing high on volume) or "both"
+SETUP = "pullback"
+SETUPS = ("pullback", "breakout", "both")
+BREAKOUT_BARS = 20           # close above the highest close of the 20 days before
+BREAKOUT_VOL = 1.5           # on at least 1.5x the 20-day average volume
+MAX_STRETCH = 0.08           # and no more than 8% above the 20 EMA (not chasing)
+
 RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules_override.json")
-TUNABLE = ("MIN_SCORE", "HOLD_DAYS", "REWARD_RISK", "NIFTY_FILTER", "MIN_RR_RESIST")
+TUNABLE = ("MIN_SCORE", "HOLD_DAYS", "REWARD_RISK", "NIFTY_FILTER", "MIN_RR_RESIST", "SETUP")
 
 
 def apply_overrides(path: str = RULES_FILE) -> dict:
@@ -115,6 +122,8 @@ def apply_overrides(path: str = RULES_FILE) -> dict:
     for k in TUNABLE:
         if k in d.get("rules", {}):
             v = d["rules"][k]
+            if k == "SETUP" and v not in SETUPS:
+                continue
             globals()[k] = type(globals()[k])(v)
             used[k] = globals()[k]
     return used
@@ -124,7 +133,7 @@ DEFAULTS = {k: globals()[k] for k in TUNABLE}
 ACTIVE_OVERRIDES = apply_overrides()
 
 _KEYMAP = {"min_score": "MIN_SCORE", "hold_days": "HOLD_DAYS", "reward_risk": "REWARD_RISK",
-           "nifty_filter": "NIFTY_FILTER", "min_rr": "MIN_RR_RESIST"}
+           "nifty_filter": "NIFTY_FILTER", "min_rr": "MIN_RR_RESIST", "setup": "SETUP"}
 
 
 def save_overrides(rules: dict, label: str, path: str | None = None) -> dict:
@@ -220,6 +229,63 @@ def chart_check(df: pd.DataFrame) -> dict:
         notes.append("no bullish candle today")
     return {"status": FAIL if fails else PASS, "fails": sorted(set(fails)), "notes": notes,
             "close": round(close, 2), "ema20": round(ema, 2), "sma50": round(s50, 2), "sma200": round(s200, 2)}
+
+
+def breakout_check(df: pd.DataFrame) -> dict:
+    """Momentum near highs: uptrend, today's close above the highest close of the 20 days before,
+    on 1.5x the average volume, a strong close, and not stretched more than 8% above the 20 EMA."""
+    d = add_indicators(df).dropna(subset=["SMA200"])
+    if len(d) < BREAKOUT_BARS + 2:
+        return {"status": UNKNOWN, "fails": ["history"], "notes": ["not enough price history (needs ~220 days)"]}
+    last = d.iloc[-1]
+    close, ema, s50, s200 = float(last.Close), float(last.EMA20), float(last.SMA50), float(last.SMA200)
+    notes, fails = [], []
+    if close > s50 > s200:
+        notes.append(f"above 50 DMA {s50:.1f} and 200 DMA {s200:.1f}")
+    else:
+        fails.append("trend")
+        notes.append(f"not in uptrend (50 DMA {s50:.1f}, 200 DMA {s200:.1f})")
+    prior = float(d.Close.iloc[-BREAKOUT_BARS - 1:-1].max())
+    if close > prior:
+        notes.append(f"closed {close / prior - 1:.1%} above the {BREAKOUT_BARS}-day closing high {prior:.1f}")
+    else:
+        fails.append("breakout")
+        notes.append(f"{1 - close / prior:.1%} under the {BREAKOUT_BARS}-day closing high {prior:.1f}")
+    vol = d["Volume"] if "Volume" in d else None
+    if vol is not None and len(vol.dropna()) > BREAKOUT_BARS:
+        avg = float(vol.iloc[-BREAKOUT_BARS - 1:-1].mean())
+        vr = float(vol.iloc[-1]) / avg if avg > 0 else 0.0
+        if vr >= BREAKOUT_VOL:
+            notes.append(f"volume {vr:.1f}x the 20-day average")
+        else:
+            fails.append("volume")
+            notes.append(f"volume only {vr:.1f}x the 20-day average (needs {BREAKOUT_VOL:g}x)")
+    else:
+        fails.append("volume")
+        notes.append("no volume data")
+    rng = float(last.High - last.Low)
+    pos = (close - float(last.Low)) / rng if rng > 0 else 0
+    if pos < BULL_CLOSE_POS:
+        fails.append("candle")
+        notes.append("weak close in the day's range")
+    stretch = close / ema - 1
+    if stretch > MAX_STRETCH:
+        fails.append("stretched")
+        notes.append(f"{stretch:.1%} above the 20 EMA, too far to chase")
+    return {"status": FAIL if fails else PASS, "fails": sorted(set(fails)), "notes": notes, "setup": "breakout",
+            "close": round(close, 2), "ema20": round(ema, 2), "sma50": round(s50, 2), "sma200": round(s200, 2)}
+
+
+def setup_check(df: pd.DataFrame, setup: str | None = None) -> tuple[dict, dict, dict]:
+    """(the check the scan uses, pullback check, breakout check) under the setup in force."""
+    setup = setup or SETUP
+    pull, brk = chart_check(df), breakout_check(df)
+    pull.setdefault("setup", "pullback")
+    if setup == "breakout":
+        return brk, pull, brk
+    if setup == "both" and pull["status"] != PASS and brk["status"] == PASS:
+        return brk, pull, brk
+    return pull, pull, brk
 
 
 # ---------------------------------------------------------------- 2. sector

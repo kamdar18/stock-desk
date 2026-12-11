@@ -102,3 +102,16 @@ def test_scan_skips_pick_with_resistance_too_close(monkeypatch, tmp_path):
     sb = rep["picks"][0]
     assert sb["take"] is False and "resistance only" in sb["score_note"]
     assert not (tmp_path / "paper_equity.csv").exists() or pd.read_csv(tmp_path / "paper_equity.csv").empty
+
+
+def test_scan_explains_every_stock(monkeypatch, tmp_path):
+    fake_modules(monkeypatch, tmp_path)
+    monkeypatch.setattr(R, "MIN_RR_RESIST", 0.5)
+    monkeypatch.setattr(R, "MIN_SCORE", 50.0)
+    swing.cmd_scan()
+    allx = json.loads(swing.ALL_FILE.read_text())
+    sb, tcs = allx["stocks"]["SBIN"], allx["stocks"]["TCS"]
+    assert sb["stage"] == "checked" and sb["taken"] is True and sb["option"] == "option pick"
+    assert sb["pullback"]["status"] == "PASS" and sb["breakout"]["status"] in ("PASS", "FAIL")
+    assert tcs["stage"] == "setup" and tcs["why"].startswith("pullback: not in uptrend")
+    assert "trend" in tcs["breakout"]["fails"] and allx["setup"] == "pullback"
