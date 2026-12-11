@@ -64,6 +64,8 @@ FINANCIAL_INDUSTRIES = {"Financial Services"}
 OPT_MIN_DAYS = _env_num("OPT_MIN_DAYS", 15)           # expiry at least this many calendar days away
 OPT_COST_PCT = 0.10                                   # rough per-side charges on premium
 MAX_OPEN_OPTIONS = _env_num("SWING_MAX_OPTIONS", 1)   # options paper: one trade at a time (top-ranked setup)
+TRAIL_START = _env_num("SWING_TRAIL_START", 2000.0)  # options paper: once P&L reaches this, lock it in
+TRAIL_GAP = _env_num("SWING_TRAIL_GAP", 1000.0)       # ... then the lock follows the peak P&L minus this
 
 
 # ---------------------------------------------------------------- 1. chart
@@ -376,6 +378,24 @@ def equity_exit(row: dict, bar: dict, held: int):
     if held >= HOLD_DAYS:
         return bar["Close"], "TIME"
     return None
+
+
+def trail_floor(peak):
+    """Profit-lock floor (Rs of P&L) for a given peak P&L, or None before the lock starts."""
+    if peak is None or peak < TRAIL_START:
+        return None
+    return max(TRAIL_START, peak - TRAIL_GAP)
+
+
+def trail_step(pnl, peak=None, floor=None):
+    """One check of the option profit lock. Returns (peak, floor, hit). The floor never moves down;
+    hit means P&L fell back to the floor (a P&L sitting exactly on a fresh floor is not a hit)."""
+    peak = pnl if peak is None else max(peak, pnl)
+    f = trail_floor(peak)
+    if floor is not None:
+        f = floor if f is None else max(f, floor)
+    hit = f is not None and (pnl < f or (pnl <= f and peak > f))
+    return peak, f, hit
 
 
 def net_pnl(entry, exit_px, qty, cost_pct=COST_PCT):

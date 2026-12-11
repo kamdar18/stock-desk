@@ -254,3 +254,40 @@ def test_no_order_code_in_new_modules():
     for f in ("live_alerts.py", "weekly_report.py", "swing_backtest.py", "telegram_notify.py"):
         src = (Path(swing.__file__).with_name(f)).read_text().lower()
         assert "place_order" not in src and "/orders" not in src
+
+
+# ---------------------------------------------------------------- option profit lock (trailing SL)
+def test_trail_floor_rules():
+    assert R.trail_floor(1999) is None and R.trail_floor(2000) == 2000 and R.trail_floor(2900) == 2000
+    assert R.trail_floor(3500) == 2500
+    peak, floor, hit = None, None, False
+    for pnl, want_floor, want_hit in ((1500, None, False), (2000, 2000, False), (2600, 2000, False),
+                                      (3800, 2800, False), (3000, 2800, False), (2790, 2800, True)):
+        peak, floor, hit = R.trail_step(pnl, peak, floor)
+        assert (floor, hit) == (want_floor, want_hit), pnl
+    assert peak == 3800
+    assert R.trail_step(2100, 2600, 2000)[2] is False and R.trail_step(2000, 2600, 2000)[2] is True
+
+
+def test_live_check_closes_option_at_profit_lock_and_keeps_stock(files):
+    ledgers()                                   # 750 units, entry premium 23.35
+    ids = {"SBIN": "3045"}
+    assert L.check(quotes(1140.0, 27.0), ids, today="2026-12-14") == []          # +2,738: lock at 2,000
+    op = pd.read_csv(swing.OPT_FILE)
+    assert op.Status[0] == "OPEN" and op.TrailFloor[0] == 2000 and op.PeakPnL[0] == round((27.0 - 23.35) * 750)
+    assert L.check(quotes(1150.0, 28.5), ids, today="2026-12-14") == []          # peak ~3,862: lock ~2,862
+    peak = round((28.5 - 23.35) * 750)
+    assert pd.read_csv(swing.OPT_FILE).TrailFloor[0] == peak - 1000
+    msgs = L.check(quotes(1145.0, 27.0), ids, today="2026-12-14", stamp="2026-12-14 12:10")  # +2,738 < lock
+    op, eq = pd.read_csv(swing.OPT_FILE), pd.read_csv(swing.EQ_FILE)
+    assert op.Status[0] == "TRAIL" and op.Exit[0] == 27.0 and eq.Status[0] == "OPEN"
+    assert op.PnL[0] == round((27.0 - 23.35) * 750 - R.OPT_COST_PCT / 100 * (27.0 + 23.35) * 750)
+    assert [k for k, _ in msgs] == ["trail|SBIN 1130 CE 2026-12-29|2026-12-11"] and "profit lock" in msgs[0][1]
+
+
+def test_lock_floor_never_moves_down(files):
+    ledgers()
+    L.check(quotes(1140.0, 28.5), {"SBIN": "3045"})
+    L.check(quotes(1140.0, 26.5), {"SBIN": "3045"})                               # +2,362 is below the ~2,862 lock
+    op = pd.read_csv(swing.OPT_FILE)
+    assert op.Status[0] == "TRAIL" and op.TrailFloor[0] == round((28.5 - 23.35) * 750) - 1000

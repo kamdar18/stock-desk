@@ -34,7 +34,7 @@ EQ_COLS = ["Date", "Symbol", "Sector", "Entry", "SL", "Target", "Qty", "Invested
            "PnL", "Days", "LastPrice", "LastTime", "Note"]
 OPT_COLS = ["Date", "Contract", "Symbol", "Expiry", "Strike", "Kind", "Lot", "Lots", "SecurityId", "Entry", "Cost",
             "Breakeven", "UnderlyingSL", "UnderlyingTarget", "Status", "ExitDate", "Exit", "PnL", "LastPrice",
-            "LastTime", "Note"]
+            "LastTime", "Note", "PeakPnL", "TrailFloor"]
 
 
 def now_str():
@@ -52,6 +52,25 @@ def ledger_lock():
             yield
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _maybe(x):
+    try:
+        return float(x) if str(x).strip() not in ("", "nan") else None
+    except ValueError:
+        return None
+
+
+def option_mark(op, i, px, stamp):
+    """Record the live premium, P&L, peak P&L and profit-lock floor of an open option.
+    Returns True when the P&L has fallen back to the floor (close it as TRAIL)."""
+    r = op.loc[i]
+    units = num(r.Lot) * num(r.Lots, 1)
+    pnl = round((px - num(r.Entry)) * units)
+    peak, floor, hit = R.trail_step(pnl, _maybe(r.PeakPnL), _maybe(r.TrailFloor))
+    put(op, i, ["LastPrice", "LastTime", "PnL", "PeakPnL", "TrailFloor"],
+        [px, stamp, pnl, round(peak), "" if floor is None else round(floor)])
+    return hit
 
 
 def close_option(op, i, px, why, day, stamp=None):
@@ -360,8 +379,8 @@ def _cmd_paper():
                 if not why:
                     continue
                 px = num(r.LastPrice, num(r.Entry))      # stock leg closed but no live premium: last known one
-            units = num(r.Lot) * num(r.Lots, 1)
-            put(op, i, ["LastPrice", "LastTime", "PnL"], [px, stamp, round((px - num(r.Entry)) * units)])
+            if option_mark(op, i, px, stamp) and not why:
+                why = "TRAIL"
             try:
                 if not why and date.fromisoformat(str(r.Expiry)[:10]) - today <= timedelta(days=1):
                     why = "EXPIRY"
