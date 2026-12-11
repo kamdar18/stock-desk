@@ -468,7 +468,7 @@ def test_setup_override_and_backtest_setups(tmp_path):
 def test_next_month_expiry_switch():
     from datetime import date
     exps = ["2026-12-29", "2027-01-26", "2027-02-23"]
-    assert R.opt_min_days() == 15 and R.paper_settings() == {"opt_next_month": False}      # default unchanged
+    assert R.opt_min_days() == 15 and R.paper_settings() == {"opt_next_month": False, "changed_at": ""}      # default unchanged
     assert str(R.pick_expiry(exps, date(2026, 12, 11), R.opt_min_days())) == "2026-12-29"
     R.save_paper_settings(opt_next_month=True)
     assert R.opt_min_days() == 30
@@ -476,6 +476,18 @@ def test_next_month_expiry_switch():
     assert str(R.pick_expiry(exps, date(2026, 12, 30), R.opt_min_days())) == "2027-02-23"
     R.save_paper_settings(opt_next_month=False)
     assert R.opt_min_days() == 15
+
+
+def test_switch_keeps_its_value_and_time(tmp_path):
+    import json, os
+    f = str(tmp_path / "s.json")
+    d = R.save_paper_settings(f, opt_next_month=True)
+    assert d["opt_next_month"] is True and d["changed_at"]
+    first = d["changed_at"]
+    assert R.save_paper_settings(f, opt_next_month=True)["changed_at"] == first      # same value: time kept
+    assert not os.path.exists(f + ".tmp") and json.load(open(f))["opt_next_month"] is True
+    open(f, "w").write("[]")                                                          # odd content reads as off, no crash
+    assert R.paper_settings(f)["opt_next_month"] is False
 
 
 def test_scan_uses_next_month_when_switched_on(monkeypatch, tmp_path):
