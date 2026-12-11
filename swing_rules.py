@@ -612,21 +612,36 @@ SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_
 
 
 def paper_settings(path: str | None = None) -> dict:
-    """Switches set on the site's Paper trading tab (read fresh each time, so the scan sees a change)."""
+    """Switches set on the site's Paper trading tab (read fresh each time, so the scan sees a change).
+    The file lives in the app folder and is git-ignored, so installs and updates leave it alone."""
     import json
     try:
         with open(path or SETTINGS_FILE, encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
         d = {}
-    return {"opt_next_month": bool(d.get("opt_next_month", False))}
+    if not isinstance(d, dict):
+        d = {}
+    return {"opt_next_month": bool(d.get("opt_next_month", False)), "changed_at": str(d.get("changed_at", ""))}
 
 
 def save_paper_settings(path: str | None = None, **changes) -> dict:
+    """Save a switch. Written to a temp file and swapped in, so a half-written file can never read as 'off'.
+    changed_at records when the value last changed, so the page can show it."""
     import json
-    d = {**paper_settings(path), **{k: bool(v) for k, v in changes.items() if k == "opt_next_month"}}
-    with open(path or SETTINGS_FILE, "w", encoding="utf-8") as fh:
+    from datetime import datetime
+    path = path or SETTINGS_FILE
+    old = paper_settings(path)
+    d = dict(old)
+    for k, v in changes.items():
+        if k == "opt_next_month":
+            d[k] = bool(v)
+    if d["opt_next_month"] != old["opt_next_month"] or not d["changed_at"]:
+        d["changed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(d, fh)
+    os.replace(tmp, path)
     return d
 
 

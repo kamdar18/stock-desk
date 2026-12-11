@@ -19,6 +19,7 @@ Website 4 tab ma:
 | **Backtest: trade kem bandh thaya** | Stop loss, target ane samay (15 divas) pramane ketla trade, win rate, sarerash ane kul P&L, ane saral bhasha ma su kharab che |
 | **Option expiry switch** | Paper trading tab par button: **Use next month expiry** dabavo to option trade aavta mahina ni expiry le (ochha ma ochha 30 divas door, jem ke 11 Dec e 26 Jan). Bandh hoy tyare juno niyam: aa mahina ni expiry jo 15 divas bachya hoy. Aavta scan thi lagu, khulla trade potani expiry rakhe |
 | **Expiry ni tulna** | Darek option paper trade sathe e j strike biji expiry par pan chalave (button bandh hoy to aavta mahina ni, chalu hoy to aa mahina ni), e j niyam (premium SL, ₹3,000 target, ₹2,000 lock, stock na SL/target, expiry) sathe. Paper trading tab ma "This month vs next month expiry": baney no P&L ane kai expiry ketli vaar saari. Aa fakt tulna che, paper P&L ma ganatu nathi |
+| **Expiry button nu record** | Button dabavta pehla "pakku?" puche. Kyare chalu/bandh thayu e samay button pase dekhay. Setting `paper_settings.json` ma che, install/update ene adtu nathi. Tulna vibhag hamesha dekhay; trade na hoy to "No comparison yet" |
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
 
