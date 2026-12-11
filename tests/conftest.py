@@ -15,3 +15,4 @@ def _private_state(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "RULES_FILE", str(tmp_path / "rules_override.json"))
     monkeypatch.setattr(swing, "ALL_FILE", tmp_path / "swing_all.json")
     monkeypatch.setattr(R, "SETTINGS_FILE", str(tmp_path / "paper_settings.json"))
+    monkeypatch.setattr(swing, "ALT_FILE", tmp_path / "paper_options_other_expiry.csv")

@@ -18,6 +18,7 @@ Website 4 tab ma:
 | **Breakout setup** | Biju setup: 50 ane 200 DMA upar, aaje no close chhella 20 divas na sauthi uncha close upar, 1.5× volume, majboot close, 20 EMA thi 8% karta vadhu door nahi. Backtest ma pullback ni baaju ma, ane shanivar na self-check ma "Breakout setup" ane "Pullback or breakout setup" tarike chakase. Tame **Use** na dabavo tya sudhi paper trade fakt pullback setup thi j |
 | **Backtest: trade kem bandh thaya** | Stop loss, target ane samay (15 divas) pramane ketla trade, win rate, sarerash ane kul P&L, ane saral bhasha ma su kharab che |
 | **Option expiry switch** | Paper trading tab par button: **Use next month expiry** dabavo to option trade aavta mahina ni expiry le (ochha ma ochha 30 divas door, jem ke 11 Dec e 26 Jan). Bandh hoy tyare juno niyam: aa mahina ni expiry jo 15 divas bachya hoy. Aavta scan thi lagu, khulla trade potani expiry rakhe |
+| **Expiry ni tulna** | Darek option paper trade sathe e j strike biji expiry par pan chalave (button bandh hoy to aavta mahina ni, chalu hoy to aa mahina ni), e j niyam (premium SL, ₹3,000 target, ₹2,000 lock, stock na SL/target, expiry) sathe. Paper trading tab ma "This month vs next month expiry": baney no P&L ane kai expiry ketli vaar saari. Aa fakt tulna che, paper P&L ma ganatu nathi |
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
 

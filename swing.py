@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 REPORT = HERE / "reports" / "swing_latest.json"
 EQ_FILE = HERE / "paper_equity.csv"
 OPT_FILE = HERE / "paper_options.csv"
+ALT_FILE = HERE / "paper_options_other_expiry.csv"     # comparison only: the same option on the other expiry
 N200_FILE = HERE / "nifty200.csv"
 N200_URLS = ["https://nsearchives.nseindia.com/content/indices/ind_nifty200list.csv",
              "https://www.niftyindices.com/IndexConstituent/ind_nifty200list.csv"]
@@ -179,6 +180,19 @@ def _add_paper_entries(picks, today: str, nifty_ok: bool = True):
                          "UnderlyingTarget": plan["target"], "Status": "OPEN", "ExitDate": "", "Exit": "",
                          "PnL": 0, "LastPrice": c["premium"], "LastTime": now_str(), "PremSL": c["sl_prem"],
                          "TgtLow": c["tgt_lo"], "TgtHigh": c["tgt_hi"], "RiskSL": c["risk_sl"], "Note": opt_note})
+            alt = p.get("options_alt") or {}
+            a = alt.get("row")
+            if a:
+                ao = load_csv(ALT_FILE, OPT_COLS)
+                new_row(ao, {"Date": today, "Contract": f"{s} {a['strike']:g} CE {alt['expiry']}", "Symbol": s,
+                             "Expiry": alt["expiry"], "Strike": a["strike"], "Kind": a["kind"], "Lot": a["lot"],
+                             "Lots": 1, "SecurityId": a.get("security_id") or "", "Entry": a["premium"],
+                             "Cost": a["cost"], "Breakeven": a["breakeven"], "UnderlyingSL": plan["stop"],
+                             "UnderlyingTarget": plan["target"], "Status": "OPEN", "ExitDate": "", "Exit": "",
+                             "PnL": 0, "LastPrice": a["premium"], "LastTime": now_str(), "PremSL": a["sl_prem"],
+                             "TgtLow": a["tgt_lo"], "TgtHigh": a["tgt_hi"], "RiskSL": a["risk_sl"],
+                             "Note": f"comparison with {s} {c['strike']:g} CE {opt['expiry']}, not a paper trade"})
+                save_csv(ao, ALT_FILE)
     enforce_option_limit(op, report_rank())
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
@@ -277,6 +291,40 @@ def options_for(dd: DhanData, sym, sec_id, lot, plan, today):
                 "calls": calls, "read_at": now_str(), "error": "" if calls else "no call premium in chain"}
     except DhanError as e:
         return {"fno": True, "lot": lot, "error": str(e)[:150]}
+
+
+def other_expiry(expiries, today, main_exp):
+    """The expiry to compare with: this month's (first >= 15 days away) when the trade took a later one,
+    else the expiry after the one the trade took."""
+    near = R.pick_expiry(expiries, today, R.OPT_MIN_DAYS)
+    if near and near != main_exp:
+        return near
+    later = []
+    for e in expiries or []:
+        try:
+            d = date.fromisoformat(str(e)[:10])
+        except ValueError:
+            continue
+        if main_exp and d > main_exp:
+            later.append(d)
+    return min(later) if later else None
+
+
+def alt_option(dd: DhanData, p, strike, today):
+    """The same strike on the other expiry, priced from its option chain, or {"error": ...}."""
+    opt = p.get("options") or {}
+    try:
+        main_exp = date.fromisoformat(str(opt.get("expiry"))[:10])
+        exp = other_expiry(dd.expiries(p["sec_id"]), today, main_exp)
+        if not exp:
+            return {"error": "no other expiry"}
+        chain = dd.option_chain(p["sec_id"], exp.isoformat())
+        rows = R.call_rows(chain, chain.get("last_price") or p["plan"].get("entry"), opt.get("lot"), p["plan"])
+        row = next((c for c in rows if float(c["strike"]) == float(strike)), None)
+        return {"expiry": exp.isoformat(), "row": row} if row else \
+            {"expiry": exp.isoformat(), "error": f"strike {strike:g} not priced on {exp}"}
+    except (DhanError, ValueError, TypeError, KeyError) as e:
+        return {"error": str(e)[:120]}
 
 
 ALL_FILE = HERE / "reports" / "swing_all.json"
@@ -395,7 +443,8 @@ def cmd_scan():
     order = {"BUY": 0, "BUY_VERIFY": 1, "SKIP": 2}
     picks.sort(key=lambda p: (order.get(p["verdict"], 3), -p["score"]["score"]))
     eq = load_csv(EQ_FILE, EQ_COLS)
-    R.select_by_score(picks, *open_equity(eq))
+    done_today = int((eq.Date.astype(str) == str(today)).sum())          # a second scan the same day adds no more
+    R.select_by_score(picks, *open_equity(eq), max_new=max(0, int(R.MAX_NEW_PER_DAY) - done_today))
     if R.NIFTY_FILTER and not trend["above"]:
         for p in picks:
             if p.get("take"):
@@ -415,6 +464,9 @@ def cmd_scan():
             else {"fno": False}
 
     o_sym, o_row, o_note = option_candidate(picks, trend["above"])
+    for p in picks:                                   # the same strike on the other expiry, for the comparison
+        if p["symbol"] == o_sym and o_row:
+            p["options_alt"] = alt_option(dd, p, o_row["strike"], today)
     rep = {"time": now_str(), "data_date": str(nifty.index[-1].date()), "nifty_1m": nifty_ret, "nifty_trend": trend, "breadth": breadth,
            "score_rules": {"min_score": R.MIN_SCORE, "max_new": R.MAX_NEW_PER_DAY, "min_rr": R.MIN_RR_RESIST,
                            "nifty_filter": R.NIFTY_FILTER, "approved": R.ACTIVE_OVERRIDES},
@@ -451,6 +503,36 @@ def cmd_scan():
 def cmd_paper():
     with ledger_lock():
         _cmd_paper()
+
+
+def update_options(op, q, closed, today, stamp):
+    """Premium, P&L and exits of every OPEN row of an option ledger (paper trades or the comparison)."""
+    for i, r in op[op.Status == "OPEN"].iterrows():
+        px = (q.get(("NSE_FNO", str(r.SecurityId).split(".")[0])) or {}).get("ltp")
+        why = closed.get((r.Symbol, str(r.Date)))
+        if px is None:
+            if not why:
+                continue
+            px = num(r.LastPrice, num(r.Entry))      # stock leg closed but no live premium: last known one
+        due = option_mark(op, i, px, stamp)
+        if due and not why:
+            why = due
+        try:
+            if not why and date.fromisoformat(str(r.Expiry)[:10]) - today <= timedelta(days=1):
+                why = "EXPIRY"
+        except ValueError:
+            pass
+        if why:
+            close_option(op, i, px, why, today, stamp)
+
+
+def sync_alt(op, ao):
+    """A comparison row whose paper option was cancelled by the one-at-a-time rule is cancelled too."""
+    gone = {(r.Symbol, str(r.Date)) for r in op.itertuples() if r.Status == "CANCELLED"}
+    for i, r in ao[ao.Status == "OPEN"].iterrows():
+        if (r.Symbol, str(r.Date)) in gone:
+            put(ao, i, ["Status", "ExitDate", "Exit", "PnL", "LastPrice"],
+                ["CANCELLED", r.Date, r.Entry, 0, r.Entry])
 
 
 def _cmd_paper():
@@ -495,33 +577,21 @@ def _cmd_paper():
         print(f"  options cancelled by the one-at-a-time rule: {gone}")
     # an option closes together with the stock trade it was opened with (same stock, same entry date)
     closed = {(r.Symbol, str(r.Date)): r.Status for r in eq.itertuples() if r.Status in ("SL", "TARGET", "TIME")}
-    oo = op[op.Status == "OPEN"]
-    if len(oo):
-        q = {}
+    ao = load_csv(ALT_FILE, OPT_COLS)
+    sync_alt(op, ao)
+    oo, aoo = op[op.Status == "OPEN"], ao[ao.Status == "OPEN"]
+    q = {}
+    if len(oo) or len(aoo):
         try:
-            q = DhanData().quotes(fno_ids=[x for x in oo.SecurityId if x])
+            q = DhanData().quotes(fno_ids=[x for x in list(oo.SecurityId) + list(aoo.SecurityId) if x])
         except DhanError as e:
             print(f"  option premiums not read: {e}")
-        today = date.today()
-        for i, r in oo.iterrows():
-            px = (q.get(("NSE_FNO", str(r.SecurityId).split(".")[0])) or {}).get("ltp")
-            why = closed.get((r.Symbol, str(r.Date)))
-            if px is None:
-                if not why:
-                    continue
-                px = num(r.LastPrice, num(r.Entry))      # stock leg closed but no live premium: last known one
-            due = option_mark(op, i, px, stamp)
-            if due and not why:
-                why = due
-            try:
-                if not why and date.fromisoformat(str(r.Expiry)[:10]) - today <= timedelta(days=1):
-                    why = "EXPIRY"
-            except ValueError:
-                pass
-            if why:
-                close_option(op, i, px, why, today, stamp)
+    today = date.today()
+    update_options(op, q, closed, today, stamp)
+    update_options(ao, q, closed, today, stamp)
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
+    save_csv(ao, ALT_FILE)
     guard_update(eq, op, stamp)
     print(f"Swing paper updated {stamp}: equity open {int((eq.Status == 'OPEN').sum())}, "
           f"options open {int((op.Status == 'OPEN').sum())}")
