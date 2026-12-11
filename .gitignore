@@ -17,3 +17,4 @@ nifty200.csv
 *.tmp
 rules_override.json
 paper_settings.json
+paper_options_other_expiry.csv

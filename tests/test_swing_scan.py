@@ -115,3 +115,50 @@ def test_scan_explains_every_stock(monkeypatch, tmp_path):
     assert sb["pullback"]["status"] == "PASS" and sb["breakout"]["status"] in ("PASS", "FAIL")
     assert tcs["stage"] == "setup" and tcs["why"].startswith("pullback: not in uptrend")
     assert "trend" in tcs["breakout"]["fails"] and allx["setup"] == "pullback"
+
+
+ALT_CHAIN = {"last_price": 1131.0, "oc": {
+    "1120.000000": {"ce": {"last_price": 41.0, "security_id": 444, "greeks": {"delta": 0.58}, "implied_volatility": 21.0}},
+    "1130.000000": {"ce": {"last_price": 35.0, "security_id": 555, "greeks": {"delta": 0.52}, "implied_volatility": 20.0}},
+    "1140.000000": {"ce": {"last_price": 30.0, "security_id": 666, "greeks": {"delta": 0.46}, "implied_volatility": 20.0}}}}
+
+
+def test_other_expiry_choice():
+    from datetime import date
+    exps = ["2026-12-15", "2026-12-29", "2027-01-26", "2027-02-23"]
+    d = date(2026, 12, 11)
+    assert str(swing.other_expiry(exps, d, date(2026, 12, 29))) == "2027-01-26"     # this month traded -> next month
+    assert str(swing.other_expiry(exps, d, date(2027, 1, 26))) == "2026-12-29"      # next month traded -> this month
+    assert str(swing.other_expiry(exps, date(2026, 12, 20), date(2027, 1, 26))) == "2027-02-23"
+    assert swing.other_expiry(exps[:2], d, date(2026, 12, 29)) is None
+
+
+def test_option_trade_tracked_on_other_expiry(monkeypatch, tmp_path):
+    fake_modules(monkeypatch, tmp_path)
+    monkeypatch.setattr(R, "MIN_RR_RESIST", 0.5)
+    monkeypatch.setattr(R, "MIN_SCORE", 50.0)
+
+    class DD2:
+        def expiries(self, sid): return ["2026-12-15", "2026-12-29", "2027-01-26"]
+        def option_chain(self, sid, exp): return ALT_CHAIN if exp == "2027-01-26" else CHAIN
+        def quotes(self, fno_ids=()): return {("NSE_FNO", "222"): {"ltp": 25.0}, ("NSE_FNO", "555"): {"ltp": 38.0}}
+    monkeypatch.setattr(swing, "DhanData", DD2)
+    swing.cmd_scan()
+    op, ao = pd.read_csv(swing.OPT_FILE), pd.read_csv(swing.ALT_FILE)
+    assert op.Expiry[0] == "2026-12-29" and op.Strike[0] == 1130
+    assert ao.Expiry[0] == "2027-01-26" and ao.Strike[0] == 1130 and ao.Entry[0] == 35.0 and ao.Status[0] == "OPEN"
+    assert "not a paper trade" in ao.Note[0]
+    swing.cmd_paper()
+    ao = pd.read_csv(swing.ALT_FILE)
+    assert ao.LastPrice[0] == 38.0 and ao.PnL[0] == round((38.0 - 35.0) * 750)
+    swing.cmd_scan()                                   # a second scan the same day adds nothing
+    assert len(pd.read_csv(swing.EQ_FILE)) == 1 and len(pd.read_csv(swing.ALT_FILE)) == 1
+
+
+def test_comparison_closes_with_its_stock_trade(monkeypatch, tmp_path):
+    ao = pd.DataFrame(columns=swing.OPT_COLS)
+    swing.new_row(ao, {"Date": "2026-12-11", "Symbol": "SBIN", "Expiry": "2027-01-26", "Lot": "750", "Lots": "1",
+                       "SecurityId": "555", "Entry": "35", "Status": "OPEN"})
+    swing.save_csv(ao, swing.ALT_FILE)
+    assert _paper_case(monkeypatch, tmp_path, low=1100.0) == "SL"
+    assert pd.read_csv(swing.ALT_FILE).Status[0] == "SL"

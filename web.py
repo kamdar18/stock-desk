@@ -262,6 +262,40 @@ def _f(x):
         return 0.0
 
 
+def expiry_compare():
+    """Each option paper trade beside the same strike on the other expiry: P&L of the nearer and the
+    farther expiry, pair by pair and in total. Comparison only; the farther leg is never a paper trade
+    unless the next-month switch made it the main one."""
+    cols = ["Date", "Symbol", "Strike", "Expiry", "Status", "PnL", "Entry", "LastPrice"]
+    op = _ledger(APP_DIR / "paper_options.csv", cols)
+    ao = _ledger(APP_DIR / "paper_options_other_expiry.csv", cols)
+    if ao.empty:
+        return None
+    main = {(r["Symbol"], r["Date"]): r for r in op.to_dict("records") if r["Status"] != "CANCELLED"}
+    pairs = []
+    for a in ao.to_dict("records"):
+        m = main.get((a["Symbol"], a["Date"]))
+        if not m or a["Status"] == "CANCELLED":
+            continue
+        near, far = (m, a) if str(m["Expiry"]) <= str(a["Expiry"]) else (a, m)
+        done = m["Status"] != "OPEN" and a["Status"] != "OPEN"
+        pairs.append({"date": m["Date"], "symbol": m["Symbol"], "strike": _f(m["Strike"]),
+                      "near": {"expiry": str(near["Expiry"])[:10], "pnl": _f(near["PnL"]), "status": near["Status"],
+                               "main": near is m},
+                      "far": {"expiry": str(far["Expiry"])[:10], "pnl": _f(far["PnL"]), "status": far["Status"],
+                              "main": far is m},
+                      "done": done})
+    if not pairs:
+        return None
+    pairs.sort(key=lambda x: x["date"], reverse=True)
+    closed = [x for x in pairs if x["done"]]
+    return {"pairs": pairs[:20], "n": len(pairs), "closed": len(closed),
+            "near_total": round(sum(x["near"]["pnl"] for x in pairs)),
+            "far_total": round(sum(x["far"]["pnl"] for x in pairs)),
+            "far_better": sum(x["far"]["pnl"] > x["near"]["pnl"] for x in closed),
+            "near_better": sum(x["near"]["pnl"] > x["far"]["pnl"] for x in closed)}
+
+
 def swing_paper():
     """Both swing ledgers with totals. Equity and options are kept fully separate."""
     eq = _ledger(APP_DIR / "paper_equity.csv", ["Status", "Symbol", "Entry", "Qty", "PnL"])
@@ -596,6 +630,15 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% else %}<div class="why mut" style="margin-bottom:8px">Safety stop: new paper trades pause if paper falls {{ guard.limit|inr }} below its peak · now {{ guard.drawdown|inr }} below the peak {{ guard.peak|inr }}</div>{% endif %}</section>{% endif %}
 <section><div class="why mut" style="margin-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><b>Option expiry:</b> {% if opt_next %}next month's expiry (at least {{ next_days }} days away){% else %}this month's expiry if at least {{ base_days }} days are left, else next month{% endif %} · applies from the next scan; open trades keep their expiry</span>
 <form method="post" action="/paper/opt-expiry" style="margin:0"><input type="hidden" name="on" value="{{ '0' if opt_next else '1' }}"><button class="btn {{ '' if opt_next else 'primary' }}">{{ 'Back to this month' if opt_next else 'Use next month expiry' }}</button></form></div></section>
+{% if xc %}<section><div class="sh"><h2>This month vs next month expiry</h2><p>Every option paper trade is also followed on the other expiry, same strike, same exits · comparison only, not counted in paper P&amp;L</p></div>
+<div class="kpis" style="margin-bottom:10px">
+ <div class="kpi"><div class="l">Nearer expiry · total</div><div class="v num {{ 'pos' if xc.near_total>=0 else 'neg' }}">{{ xc.near_total|inr }}</div><div class="s">better in {{ xc.near_better }} of {{ xc.closed }} closed</div></div>
+ <div class="kpi"><div class="l">Farther expiry · total</div><div class="v num {{ 'pos' if xc.far_total>=0 else 'neg' }}">{{ xc.far_total|inr }}</div><div class="s">better in {{ xc.far_better }} of {{ xc.closed }} closed</div></div>
+</div>
+<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Trade</th><th class="r">Nearer expiry</th><th class="r">Farther expiry</th></tr></thead><tbody>
+{% for x in xc.pairs %}<tr><td><b>{{ x.symbol }} {{ '%g'|format(x.strike) }} CE</b><div class="dim" style="font-size:11.5px">{{ x.date }}{% if not x.done %} · open{% endif %}</div></td>
+{% for leg in (x.near, x.far) %}<td data-l="{{ 'Nearer' if loop.first else 'Farther' }}" class="r num"><span class="{{ 'pos' if leg.pnl>=0 else 'neg' }}">{{ leg.pnl|inr }}</span><div class="dim" style="font-size:11.5px">{{ leg.expiry }} · {{ leg.status }}{% if leg.main %} · paper trade{% endif %}</div></td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
 {% if wk %}<section><div class="sh"><h2>This week · {{ wk.from }} to {{ wk.to }}</h2><p>Weekly report from {{ wk.time }} · made every Saturday 9 AM{% if tg_on %}, also sent to Telegram{% endif %}</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Equity · week P&amp;L</div><div class="v num {{ 'pos' if wk.equity.week_pnl>=0 else 'neg' }}">{{ wk.equity.week_pnl|inr }}</div><div class="s">{{ wk.equity.closed|length }} closed · {{ wk.equity.wins }} win · {{ wk.equity.opened|length }} opened</div></div>
@@ -889,7 +932,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS))
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare())
 
 
 @app.post("/rules/use")

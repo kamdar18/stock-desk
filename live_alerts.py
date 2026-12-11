@@ -137,6 +137,7 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
     with swing.ledger_lock():
         eq = swing.load_csv(swing.EQ_FILE, swing.EQ_COLS)
         op = swing.load_csv(swing.OPT_FILE, swing.OPT_COLS)
+        ao = swing.load_csv(swing.ALT_FILE, swing.OPT_COLS)       # same option on the other expiry (comparison)
         try:
             rep = json.loads(swing.REPORT.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -146,7 +147,8 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
         open_op = op[op.Status == "OPEN"]
         syms = set(open_eq.Symbol) | {w["symbol"] for w in watch}
         eq_ids = {str(ids[s]): s for s in syms if s in ids}
-        fno_ids = [str(x).split(".")[0] for x in open_op.SecurityId if str(x).strip()]
+        fno_ids = [str(x).split(".")[0] for x in list(open_op.SecurityId) + list(ao[ao.Status == "OPEN"].SecurityId)
+                   if str(x).strip()]
         if not eq_ids and not fno_ids:
             return msgs
         q = quotes_fn(list(eq_ids), fno_ids)
@@ -170,6 +172,9 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
                 p = prem.get(str(o.SecurityId).split(".")[0], swing.num(o.LastPrice, swing.num(o.Entry)))
                 opnl = swing.close_option(op, j, p, why, today, stamp)
                 opt_note = f"Option {o.Contract} closed too at {T.inr(p)}: P&L {T.inr(opnl, signed=True)}"
+            for j, o in ao[(ao.Status == "OPEN") & (ao.Symbol == r.Symbol) & (ao.Date == r.Date)].iterrows():
+                swing.close_option(ao, j, prem.get(str(o.SecurityId).split(".")[0], swing.num(o.LastPrice, swing.num(o.Entry))),
+                                   why, today, stamp)
             msgs.append((f"exit|{r.Symbol}|{r.Date}|{why}",
                          exit_message(r.Symbol, why, ltp, r.to_dict(), pnl, opt_note)))
 
@@ -187,6 +192,12 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
                          f"peak P&L {T.inr(peak, signed=True)}. Booked {T.inr(pnl, signed=True)} after charges. "
                          f"The stock paper trade stays open.\nPaper trading only, no order placed."))
 
+        for i, r in ao[ao.Status == "OPEN"].iterrows():                      # comparison rows: same exits, no alert
+            p = prem.get(str(r.SecurityId).split(".")[0])
+            why = swing.option_mark(ao, i, p, stamp) if p is not None else None
+            if why:
+                swing.close_option(ao, i, p, why, today, stamp)
+
         open_now = set(eq[eq.Status == "OPEN"].Symbol)
         for w in watch:
             ltp = px.get(w["symbol"])
@@ -197,6 +208,8 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
                              f"No paper trade opened."))
         swing.save_csv(eq, swing.EQ_FILE)
         swing.save_csv(op, swing.OPT_FILE)
+        if len(ao):
+            swing.save_csv(ao, swing.ALT_FILE)
         g_was = swing.load_guard().get("paused")
         g = swing.guard_update(eq, op, stamp)
         if g.get("paused") and not g_was:

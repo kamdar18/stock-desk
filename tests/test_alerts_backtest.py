@@ -491,4 +491,20 @@ def test_scan_uses_next_month_when_switched_on(monkeypatch, tmp_path):
     monkeypatch.setattr(R, "pick_expiry", lambda e, t, d=R.OPT_MIN_DAYS: seen.append(d) or real(e, t, d))
     swing.cmd_scan()
     rep = json.loads((tmp_path / "swing_latest.json").read_text())
-    assert seen and set(seen) == {30} and rep["rules"]["opt_min_days"] == 30 and rep["rules"]["opt_next_month"] is True
+    assert seen and seen[0] == 30 and rep["rules"]["opt_min_days"] == 30 and rep["rules"]["opt_next_month"] is True
+
+
+def test_minute_check_moves_the_comparison_quietly(files):
+    ledgers()
+    ao = pd.DataFrame(columns=swing.OPT_COLS)
+    swing.new_row(ao, {"Date": "2026-12-11", "Contract": "SBIN 1130 CE 2027-01-26", "Symbol": "SBIN", "Lot": "750",
+                       "Lots": "1", "SecurityId": "555", "Entry": "35", "Status": "OPEN"})
+    swing.save_csv(ao, swing.ALT_FILE)
+
+    def q(eq_ids, fno_ids):
+        assert "555" in fno_ids
+        return {("NSE_EQ", "3045"): {"ltp": 1150.0}, ("NSE_FNO", "222"): {"ltp": 25.0}, ("NSE_FNO", "555"): {"ltp": 39.5}}
+    assert L.check(q, {"SBIN": "3045"}, today="2026-12-14", stamp="2026-12-14 10:00") == []
+    a = pd.read_csv(swing.ALT_FILE)
+    assert a.Status[0] == "TARGET" and a.PnL[0] > 3000           # +Rs 3,375 on the other expiry: closed, no alert
+    assert pd.read_csv(swing.OPT_FILE).Status[0] == "OPEN"       # the paper option is untouched
