@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bajar chalu hoy tyare dar 5 minute (cron): paper trade na SL / target / watch trigger tapaase ane Telegram alert
+# Bajar chalu hoy tyare dar 5 minute (cron): paper trade na SL / target / watch trigger tapaase, alert site par
 cd "$(dirname "$0")"
 mkdir -p logs
 export PYTHONIOENCODING=utf-8

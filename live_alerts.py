@@ -7,8 +7,9 @@ Every run reads Dhan's live quotes (read-only) for:
   * the watch list of the last swing scan: price above the trigger (the day's high that a bullish
     candle has to beat) sends a heads-up once a day. No paper trade is opened for it.
 The 15-day time exit stays with the daily 3:45 PM paper update. New paper entries are announced by
-`swing.py scan`. Each alert goes out once (reports/alerts_state.json); one that Telegram did not take
-is tried again on the next run for up to a day. Nothing here places orders.
+`swing.py scan`. Every alert is listed on the site (Paper trading tab, from reports/alerts_state.json). Telegram is
+optional: only with TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID set, each alert is sent there once, and
+one that Telegram did not take is tried again for up to a day. Nothing here places orders.
 
     python live_alerts.py            # one check (does nothing outside 9:15-15:30 Mon-Fri)
     python live_alerts.py --force    # one check even outside market hours
@@ -27,6 +28,7 @@ from dhan_api import DhanData, DhanError
 
 STATE_FILE = swing.HERE / "reports" / "alerts_state.json"
 KEEP_DAYS = 10
+LOG_KEEP = 50
 
 
 def market_open(now: datetime | None = None) -> bool:
@@ -42,6 +44,7 @@ def load_state() -> dict:
         st = {}
     st.setdefault("sent", {})
     st.setdefault("queue", [])
+    st.setdefault("log", [])           # last alerts, shown on the site's Paper trading tab
     return st
 
 
@@ -64,6 +67,7 @@ def notify(messages, send=None, now: datetime | None = None) -> list[str]:
     for key, text in messages:
         if key not in st["sent"] and key not in queued:
             st["queue"].append({"key": key, "text": text, "at": stamp})
+            st["log"] = ([{"at": stamp, "kind": key.split("|")[0], "text": text}] + st["log"])[:LOG_KEEP]
             queued.add(key)
             print(f"  alert: {text.splitlines()[0]}")
     env = T.read_env_file()
@@ -204,7 +208,10 @@ def main(force: bool = False):
         print(f"{swing.now_str()} Dhan: {e}")
         return
     sent = notify(msgs)
-    print(f"{swing.now_str()} live check: {len(msgs)} alerts, {len(sent)} sent")
+    st = load_state()
+    st["last_check"] = swing.now_str()
+    save_state(st)
+    print(f"{swing.now_str()} live check: {len(msgs)} alerts, {len(sent)} sent to Telegram")
 
 
 if __name__ == "__main__":

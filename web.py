@@ -568,7 +568,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>
 
 <div class="tab" id="tab-paper">
-{% if wk %}<section><div class="sh"><h2>This week · {{ wk.from }} to {{ wk.to }}</h2><p>Weekly report from {{ wk.time }} · sent to Telegram every Saturday 9 AM</p></div>
+{% if wk %}<section><div class="sh"><h2>This week · {{ wk.from }} to {{ wk.to }}</h2><p>Weekly report from {{ wk.time }} · made every Saturday 9 AM{% if tg_on %}, also sent to Telegram{% endif %}</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Equity · week P&amp;L</div><div class="v num {{ 'pos' if wk.equity.week_pnl>=0 else 'neg' }}">{{ wk.equity.week_pnl|inr }}</div><div class="s">{{ wk.equity.closed|length }} closed · {{ wk.equity.wins }} win · {{ wk.equity.opened|length }} opened</div></div>
  <div class="kpi"><div class="l">Options · week P&amp;L</div><div class="v num {{ 'pos' if wk.options.week_pnl>=0 else 'neg' }}">{{ wk.options.week_pnl|inr }}</div><div class="s">{{ wk.options.closed|length }} closed · {{ wk.options.wins }} win · {{ wk.options.opened|length }} opened</div></div>
@@ -577,7 +577,11 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% for t in wc %}<tr><td><b>{{ t.name }}</b></td><td data-l="Exit" class="num mut">{{ t.exit_date }}</td><td data-l="Reason"><span class="pill {{ t.reason }}">{{ t.reason }}</span></td><td data-l="P&amp;L" class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No paper trade closed this week.</div>{% endif %}
 </section>{% endif %}
-<p class="dim" style="font-size:12.5px;margin:0 0 14px">Telegram alerts: {% if tg_on %}<span class="pos">on</span> · SL, target and watch triggers checked every 5 minutes in market hours{% else %}<span class="neg">off</span> · add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in /etc/stockdesk/env{% endif %}</p>
+<section><div class="sh"><h2>Alerts</h2><p>Live check every 5 minutes in market hours: SL and target close the paper trade (and its option) at that price · watch triggers · new entries{% if al and al.last_check %} · last check {{ al.last_check }}{% endif %}{% if tg_on %} · also sent to Telegram{% endif %}</p></div>
+{% if al and al.log %}<div class="tbl"><table><thead><tr><th>Time</th><th>Alert</th></tr></thead><tbody>
+{% for a in al.log[:15] %}<tr><td class="num mut" style="white-space:nowrap">{{ a.at }}</td><td data-l="Alert" style="white-space:pre-line">{{ a.text }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">No alerts yet.</div>{% endif %}
+</section>
 {% set e = sp.eq %}
 <section><div class="sh"><h2>Paper · Equity swing</h2><p>Virtual {{ sp.capital|round|int|inr }} · BUY setups enter at the scan close · exit at SL, target or {{ hold_days }} trading days · 0.15% cost per side</p></div>
 <div class="kpis" style="margin-bottom:12px">
@@ -825,7 +829,7 @@ def home():
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
-                                  tg_on=T.configured(read_env()))
+                                  tg_on=T.configured(read_env()), al=load_json("alerts_state.json"))
 
 
 @app.post("/run")

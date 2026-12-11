@@ -8,9 +8,9 @@ Website 4 tab ma:
 | **Equity options** | Upar na BUY stock mate: F&O che ke nahi, lot size, ~15 din cover kare evi expiry na ATM / ITM call premium, 1 lot no kharcho = max nuksan, break-even, ₹1,000 niyam karta ketla gana |
 | **Paper trading** | Be alag ledger: **Equity** ane **Options**, darek nu potanu P&L. Live bhav, bhav vanchyo e samay, SL/target sudhi nu antar |
 | **Options paper niyam** | Ek same fakt **1 option trade** khulli (sauthi upar na rank valo setup, 1 lot ATM call). Stock SL ke target par jaay, 15 din thay, ke expiry no aagal no divas aave tyare option pan bandh. Vadhare khulla hoy to baaki na `CANCELLED` (P&L ₹0). Badalvu hoy to env ma `SWING_MAX_OPTIONS` |
-| **Live alert (Telegram)** | Bajar chalu hoy (9:15-3:30, Som-Shukra) tyare dar 5 minute: paper stock SL ke target aave to paper trade e bhave bandh, eno option pan bandh, ane Telegram message. Watch list no stock trigger upar jaay to ek vaar message. Scan navo paper trade khole tyare entry message |
+| **Live alert** | Bajar chalu hoy (9:15-3:30, Som-Shukra) tyare dar 5 minute: paper stock SL ke target aave to paper trade e bhave bandh, eno option pan bandh. Watch list no stock trigger upar jaay, ke scan navo paper trade khole, to alert. Badha alert Paper trading tab ma dekhay che (Telegram jaruri nathi) |
 | **Backtest** | Equity swing na niyam chhella ~2 varas ma kevi chalya hot: trades, win rate, avg nafo/nuksan, max drawdown, kul P&L (₹1 lakh, ₹1,000 risk). News, results, company check ane options no itihas nathi etle e test nathi thata. Athvadiye ek vaar 3:45 PM na scan pachhi chale |
-| **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Telegram par ane Paper trading tab ma |
+| **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
 
 Live bhav Dhan Data API thi (market quote + option chain). **Website ane swing code koi order mukta nathi** — fakt analysis ane paper trading.
@@ -45,18 +45,11 @@ tail -n 80 /opt/stockdesk/logs/daily.log     # scan no log (website par "Logs" p
 cd /opt/stockdesk && sudo -u stock ./run_daily.sh   # scan atyare j
 ```
 
-### Telegram alert chalu karva
+### Telegram (marjiyat, haal bandh)
 
-Install vakhte `setup.sh` Telegram bot token ane channel id puchhe che (khali chhodi shakay). Pachhi nakhva hoy to:
-
-```bash
-nano /etc/stockdesk/env        # aa be line umero / bharo:
-# TELEGRAM_BOT_TOKEN=<BotFather e aapelo token>
-# TELEGRAM_CHAT_ID=@tamaru_channel   (private channel hoy to -100... vala id)
-cd /opt/stockdesk && sudo -u stock ./venv/bin/python telegram_notify.py test   # test message
-```
-
-Bot ne channel ma **admin** banavvo pade (message mokalva). Token koi ne mokalvo nahi, fakt aa file ma.
+Telegram vagar badhu chale che: alert ane weekly report website par dekhay che. Pachhi kyarek joie to
+`/etc/stockdesk/env` ma `TELEGRAM_BOT_TOKEN=` ane `TELEGRAM_CHAT_ID=` umerva, bot ne channel ma admin banavvo,
+ane `sudo -u stock ./venv/bin/python telegram_notify.py test` thi test karvu.
 
 ```bash
 tail -n 50 /opt/stockdesk/logs/live.log      # live alert no log
@@ -111,6 +104,6 @@ python -m pytest -q tests # offline tests (internet ke keys vagar)
 - `swing_data.py` — news (Google News), results date (Yahoo/NSE), company (Yahoo, screener.in)
 - `swing.py` — scan + paper ledger (`paper_equity.csv`, `paper_options.csv`)
 - `web.py` — website · `dhan_screener.py` — G2 scan (juno `buy` command badlyo nathi)
-- `live_alerts.py` + `run_live.sh` — bajar vakhte dar 5 minute SL / target / trigger check ane Telegram alert
+- `live_alerts.py` + `run_live.sh` — bajar vakhte dar 5 minute SL / target / trigger check (alert site par)
 - `swing_backtest.py` — Equity swing na niyam no backtest (`reports/swing_backtest.json`)
-- `weekly_report.py` + `run_weekly.sh` — shanivar no report · `telegram_notify.py` — Telegram message
+- `weekly_report.py` + `run_weekly.sh` — shanivar no report · `telegram_notify.py` — Telegram (marjiyat)

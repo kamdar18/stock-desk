@@ -105,9 +105,20 @@ def test_notify_sends_once_and_retries_failures(files):
     assert sent == ["A", "B"]
 
 
-def test_notify_without_telegram_marks_handled(files):
-    assert L.notify([("x", "X")], now=datetime(2026, 12, 14, 11, 0)) == []
-    assert "x" in json.loads(L.STATE_FILE.read_text())["sent"]
+def test_notify_without_telegram_marks_handled_and_logs_for_site(files):
+    assert L.notify([("exit|SBIN|d|SL", "SL hit")], now=datetime(2026, 12, 14, 11, 0)) == []
+    st = json.loads(L.STATE_FILE.read_text())
+    assert "exit|SBIN|d|SL" in st["sent"] and st["log"][0] == {"at": "2026-12-14 11:00", "kind": "exit", "text": "SL hit"}
+    L.notify([("exit|SBIN|d|SL", "SL hit")], now=datetime(2026, 12, 14, 11, 5))
+    assert len(json.loads(L.STATE_FILE.read_text())["log"]) == 1           # listed once
+
+
+def test_weekly_main_without_telegram_writes_site_report(files, monkeypatch):
+    monkeypatch.setattr(W, "OUT", files / "reports" / "weekly_latest.json")
+    called = []
+    monkeypatch.setattr(T, "send", lambda *a, **k: called.append(1) or (False, ""))
+    W.main(send=True)
+    assert (files / "reports" / "weekly_latest.json").exists() and called == []
 
 
 def test_market_hours():
