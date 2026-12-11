@@ -39,7 +39,7 @@ def fake_modules(monkeypatch, tmp_path):
     class FakeDD:
         def expiries(self, sid): return ["2026-12-15", "2026-12-29"]
         def option_chain(self, sid, exp): return CHAIN
-        def quotes(self, fno_ids=()): return {("NSE_FNO", "222"): {"ltp": 30.0, "prev_close": 23.0}}
+        def quotes(self, fno_ids=()): return {("NSE_FNO", "222"): {"ltp": 25.0, "prev_close": 23.0}}
     monkeypatch.setattr(swing, "DhanData", FakeDD)
     for name in ("REPORT", "EQ_FILE", "OPT_FILE"):
         monkeypatch.setattr(swing, name, tmp_path / Path(str(getattr(swing, name))).name)
@@ -53,13 +53,16 @@ def test_scan_then_paper(monkeypatch, tmp_path):
     rep = json.loads((tmp_path / "swing_latest.json").read_text())
     sb = rep["picks"][0]
     assert sb["symbol"] == "SBIN" and sb["verdict"] == "BUY_VERIFY"        # pledge always needs a hand check
-    assert sb["options"]["expiry"] in ("2026-12-29", "2026-12-15") and sb["options"]["calls"][0]["kind"] == "ATM"
+    assert sb["options"]["expiry"] in ("2026-12-29", "2026-12-15") and {c["kind"] for c in sb["options"]["calls"]} >= {"ATM", "ITM"}
+    assert sb["all_pass"] is True                                           # only the pledge is left to check by hand
+    assert rep["option_pick"]["symbol"] == "SBIN" and rep["nifty_trend"]["above"] is True   # fake Nifty rises slowly
     assert all(p["symbol"] != "TCS" for p in rep["picks"])                  # downtrend never reaches deep checks
     eq = pd.read_csv(tmp_path / "paper_equity.csv")
     assert list(eq.Symbol) == ["SBIN"] and eq.Status[0] == "OPEN"
     swing.cmd_paper()
     op = pd.read_csv(tmp_path / "paper_options.csv")
-    assert op.LastPrice[0] == 30.0 and op.PnL[0] == round((30.0 - 23.35) * 750)
+    assert op.Strike[0] == 1130 and op.LastPrice[0] == 25.0 and op.PnL[0] == round((25.0 - 23.35) * 750)
+    assert op.Status[0] == "OPEN" and op.PremSL[0] == round(23.35 * 0.67, 2)
 
 
 def _paper_case(monkeypatch, tmp_path, low):

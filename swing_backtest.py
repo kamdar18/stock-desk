@@ -66,7 +66,12 @@ def sector_strength(data: dict, sector_of: dict, nifty_close: pd.Series) -> tupl
 
 
 # ---------------------------------------------------------------- portfolio simulation
-def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame) -> dict:
+def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_filter: bool = False,
+             max_pos: int | None = None, top_only: bool = False) -> dict:
+    """nifty_filter: no new entries while Nifty closes under its 50 DMA. top_only: only the day's best-ranked
+    signal (strongest sector) may enter. max_pos: open trades allowed (default R.MAX_POSITIONS)."""
+    max_pos = R.MAX_POSITIONS if max_pos is None else max_pos
+    n_dma = nifty.Close.rolling(R.NIFTY_DMA).mean()
     sig = {s: chart_signals(data[s]) for s in universe if s in data and len(data[s]) >= 230}
     sec, nret = sector_strength(data, sector_of, nifty.Close)
     dates = nifty.index
@@ -90,7 +95,8 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame) -> dict
                                "days": p["held"], "pnl": pnl})
                 open_pos.remove(p)
         cands = []
-        for s, v in sig.items():                                   # entries at today's close
+        weak = nifty_filter and not (nifty.Close.get(dt, 0) > n_dma.get(dt, float("inf")))
+        for s, v in ([] if weak else sig.items()):                                   # entries at today's close
             if dt in v.index and v.loc[dt] and all(p["symbol"] != s for p in open_pos):
                 ind = sector_of.get(s)
                 sr = sec[ind].get(dt) if ind in sec else None
@@ -99,9 +105,9 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame) -> dict
                 if sr is not None and nr is not None and not math.isnan(nr) and sr <= nr:
                     continue                                       # sector weaker than Nifty
                 cands.append((-(sr if sr is not None else -1), s))
-        for _, s in sorted(cands):
+        for _, s in sorted(cands)[:1] if top_only else sorted(cands):
             used = sum(p["entry"] * p["qty"] for p in open_pos)
-            if len(open_pos) >= R.MAX_POSITIONS:
+            if len(open_pos) >= max_pos:
                 break
             plan = R.trade_plan(data[s].loc[:dt])
             if not plan.get("ok") or used + plan["capital"] > R.CAPITAL:
@@ -153,18 +159,34 @@ def curve_points(curve: list, n: int = 120) -> list:
     return pts + [curve[-1]]
 
 
+VARIANTS = [("now", "Equity rules now (up to 4 open)", {}),
+            ("nifty", "+ skip days Nifty is under its 50 DMA", {"nifty_filter": True}),
+            ("best", "+ only the day's best pick, 1 open at a time (like the option trade)",
+             {"nifty_filter": True, "top_only": True, "max_pos": 1})]
+
+
+def compare(data, universe, sector_of, nifty) -> list:
+    """Same history, the option-quality filters added one by one (stock side only: no old option prices)."""
+    out = []
+    for key, label, kw in VARIANTS:
+        r = simulate(data, universe, sector_of, nifty, **kw)
+        out.append({"key": key, "label": label, **stats(r["trades"], r["curve"])})
+    return out
+
+
 def build_report(data, universe, sector_of, nifty) -> dict:
     res = simulate(data, universe, sector_of, nifty)
     tr, cv = res["trades"], res["curve"]
     return {"time": swing.now_str(), "from": cv[0][0] if cv else None, "to": cv[-1][0] if cv else None,
             "universe": len(universe), "stats": stats(tr, cv), "years": by_year(tr), "curve": curve_points(cv),
             "recent": tr[-40:][::-1], "open": res["open"], "not_tested": NOT_TESTED,
+            "compare": compare(data, universe, sector_of, nifty),
             "rules": {"capital": R.CAPITAL, "risk": R.RISK_PER_TRADE, "max_per_stock": R.MAX_PER_STOCK,
                       "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS}}
 
 
 def main(if_stale: bool = False):
-    if if_stale and OUT.exists() and time.time() - OUT.stat().st_mtime < 6 * 86400:
+    if if_stale and OUT.exists() and time.time() - OUT.stat().st_mtime < 6 * 86400 and '"compare"' in OUT.read_text():
         print("Backtest is less than 6 days old, skipped.")
         return
     import os
@@ -182,6 +204,9 @@ def main(if_stale: bool = False):
     s = rep["stats"]
     print(f"Backtest {rep['from']} to {rep['to']}: {s['trades']} trades, win {s['win_rate']}%, "
           f"P&L {s['total_pnl']:,} ({s['return_pct']}%), max drawdown {s['max_dd']:,}")
+    for c in rep["compare"]:
+        print(f"  {c['label']}: {c['trades']} trades, win {c['win_rate']}%, P&L {c['total_pnl']:,}, "
+              f"profit factor {c['profit_factor']}, max drawdown {c['max_dd']:,}")
 
 
 if __name__ == "__main__":

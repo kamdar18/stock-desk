@@ -74,10 +74,10 @@ systemctl daemon-reload
 systemctl enable --now stockdesk >/dev/null 2>&1
 systemctl restart stockdesk
 
-echo "== 5/6 Roj 3:45 PM scan, bajar vakhte dar 5 minute alert, shanivare 9 AM report =="
+echo "== 5/6 Roj 3:45 PM scan, bajar vakhte dar minute alert, shanivare 9 AM report =="
 cat > /etc/cron.d/stockdesk <<EOF
 45 15 * * 1-5 stock $APP/run_daily.sh
-*/5 9-15 * * 1-5 stock $APP/run_live.sh
+* 9-15 * * 1-5 stock $APP/run_live.sh
 0 9 * * 6 stock $APP/run_weekly.sh
 EOF
 chmod 644 /etc/cron.d/stockdesk

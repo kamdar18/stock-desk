@@ -34,7 +34,7 @@ EQ_COLS = ["Date", "Symbol", "Sector", "Entry", "SL", "Target", "Qty", "Invested
            "PnL", "Days", "LastPrice", "LastTime", "Note"]
 OPT_COLS = ["Date", "Contract", "Symbol", "Expiry", "Strike", "Kind", "Lot", "Lots", "SecurityId", "Entry", "Cost",
             "Breakeven", "UnderlyingSL", "UnderlyingTarget", "Status", "ExitDate", "Exit", "PnL", "LastPrice",
-            "LastTime", "Note", "PeakPnL", "TrailFloor"]
+            "LastTime", "Note", "PeakPnL", "TrailFloor", "PremSL", "TgtLow", "TgtHigh", "RiskSL"]
 
 
 def now_str():
@@ -61,16 +61,25 @@ def _maybe(x):
         return None
 
 
+def option_levels(r):
+    """Premium SL and targets of an option row (rows opened before these columns existed get the default rule)."""
+    lv = R.option_levels(num(r.Entry), num(r.Lot) * num(r.Lots, 1))
+    if _maybe(r.PremSL) is not None:
+        lv.update(sl_prem=_maybe(r.PremSL), tgt_lo=_maybe(r.TgtLow) or lv["tgt_lo"], tgt_hi=_maybe(r.TgtHigh) or lv["tgt_hi"])
+    return lv
+
+
 def option_mark(op, i, px, stamp):
-    """Record the live premium, P&L, peak P&L and profit-lock floor of an open option.
-    Returns True when the P&L has fallen back to the floor (close it as TRAIL)."""
+    """Record the live premium, P&L, peak P&L and profit lock of an open option.
+    Returns the exit reason due now (TARGET at +Rs 3,000, SL at the premium SL, TRAIL back to the
+    +Rs 2,000 lock) or None."""
     r = op.loc[i]
     units = num(r.Lot) * num(r.Lots, 1)
-    pnl = round((px - num(r.Entry)) * units)
-    peak, floor, hit = R.trail_step(pnl, _maybe(r.PeakPnL), _maybe(r.TrailFloor))
-    put(op, i, ["LastPrice", "LastTime", "PnL", "PeakPnL", "TrailFloor"],
-        [px, stamp, pnl, round(peak), "" if floor is None else round(floor)])
-    return hit
+    lv = option_levels(r)
+    pnl, peak, floor, why = R.option_exit(px, num(r.Entry), units, lv["sl_prem"], _maybe(r.PeakPnL), _maybe(r.TrailFloor))
+    put(op, i, ["LastPrice", "LastTime", "PnL", "PeakPnL", "TrailFloor", "PremSL", "TgtLow", "TgtHigh"],
+        [px, stamp, pnl, round(peak), "" if floor is None else round(floor), lv["sl_prem"], lv["tgt_lo"], lv["tgt_hi"]])
+    return why
 
 
 def close_option(op, i, px, why, day, stamp=None):
@@ -121,15 +130,30 @@ def open_equity(df):
     return len(op), sum(num(r.Entry) * num(r.Qty) for r in op.itertuples())
 
 
-def add_paper_entries(picks, today: str):
-    """BUY picks that fit (take=True) become OPEN paper trades; the best-ranked F&O one also gets 1 lot ATM call."""
+def add_paper_entries(picks, today: str, nifty_ok: bool = True):
+    """BUY picks that fit (take=True) become OPEN paper trades. One option trade at most: for the best-ranked
+    pick that passed every check the site can read (all_pass; pledge stays a hand check), on days Nifty is above its 50 DMA, with the strike from
+    R.choose_option (its premium SL and Rs 2,000-3,000 targets are stored on the row)."""
     with ledger_lock():
-        return _add_paper_entries(picks, today)
+        return _add_paper_entries(picks, today, nifty_ok)
 
 
-def _add_paper_entries(picks, today: str):
+def option_candidate(picks, nifty_ok: bool = True):
+    """(symbol, call row, note) for today's one option trade, or (None, None, reason)."""
+    if not nifty_ok:
+        return None, None, "Nifty below its 50 DMA: no option trade today"
+    best = next((p for p in picks if p.get("take") and p.get("verdict") != "SKIP"
+                 and p.get("all_pass", p.get("verdict") == "BUY")), None)
+    if not best:
+        return None, None, "no pick passed every check: no option trade today"
+    row, why = R.choose_option((best.get("options") or {}).get("calls", []))
+    return (best["symbol"], row, why) if row else (None, None, f"{best['symbol']}: {why}")
+
+
+def _add_paper_entries(picks, today: str, nifty_ok: bool = True):
     eq, op = load_csv(EQ_FILE, EQ_COLS), load_csv(OPT_FILE, OPT_COLS)
     added = []
+    opt_sym, opt_row, opt_note = option_candidate(picks, nifty_ok)
     for p in picks:
         if not p.get("take"):
             continue
@@ -142,17 +166,16 @@ def _add_paper_entries(picks, today: str):
                            "Days": 0, "LastPrice": plan["entry"], "LastTime": now_str(),
                            "Note": "entry at scan close; " + p["why"]})
         added.append(s)
-        opt = p.get("options") or {}
-        atm = next((r for r in opt.get("calls", []) if r["kind"] == "ATM"), None)
-        if atm and (op.Status == "OPEN").sum() < R.MAX_OPEN_OPTIONS \
-                and not ((op.Status == "OPEN") & (op.Symbol == s)).any():   # picks come best-ranked first
-            new_row(op, {"Date": today, "Contract": f"{s} {atm['strike']:g} CE {opt['expiry']}", "Symbol": s,
-                               "Expiry": opt["expiry"], "Strike": atm["strike"], "Kind": "ATM", "Lot": atm["lot"],
-                               "Lots": 1, "SecurityId": atm.get("security_id") or "", "Entry": atm["premium"],
-                               "Cost": atm["cost"], "Breakeven": atm["breakeven"], "UnderlyingSL": plan["stop"],
-                               "UnderlyingTarget": plan["target"], "Status": "OPEN", "ExitDate": "", "Exit": "",
-                               "PnL": 0, "LastPrice": atm["premium"], "LastTime": now_str(),
-                               "Note": f"1 lot = {atm['x_risk']}x the Rs {R.RISK_PER_TRADE:,.0f} risk rule"})
+        opt, c = p.get("options") or {}, opt_row
+        if s == opt_sym and (op.Status == "OPEN").sum() < R.MAX_OPEN_OPTIONS \
+                and not ((op.Status == "OPEN") & (op.Symbol == s)).any():
+            new_row(op, {"Date": today, "Contract": f"{s} {c['strike']:g} CE {opt['expiry']}", "Symbol": s,
+                         "Expiry": opt["expiry"], "Strike": c["strike"], "Kind": c["kind"], "Lot": c["lot"],
+                         "Lots": 1, "SecurityId": c.get("security_id") or "", "Entry": c["premium"],
+                         "Cost": c["cost"], "Breakeven": c["breakeven"], "UnderlyingSL": plan["stop"],
+                         "UnderlyingTarget": plan["target"], "Status": "OPEN", "ExitDate": "", "Exit": "",
+                         "PnL": 0, "LastPrice": c["premium"], "LastTime": now_str(), "PremSL": c["sl_prem"],
+                         "TgtLow": c["tgt_lo"], "TgtHigh": c["tgt_hi"], "RiskSL": c["risk_sl"], "Note": opt_note})
     enforce_option_limit(op, report_rank())
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
@@ -271,12 +294,16 @@ def cmd_scan():
         events = R.event_check(ev_dates, today)
         events["notes"] += ev_notes[:2]
         f = SD.fetch_company(s)
-        company = R.combine(R.profit_trend(f["net_income"]), R.debt_check(f["debt_to_equity"], ind),
-                            R.promoter_check(SD.fetch_promoter_trend(s), None))
+        prof, debt, promo = (R.profit_trend(f["net_income"]), R.debt_check(f["debt_to_equity"], ind),
+                             SD.fetch_promoter_trend(s))
+        company = R.combine(prof, debt, R.promoter_check(promo, None))
+        # every check the site can read passed (pledge can't be read: it stays a hand check)
+        strict = all(c["status"] == R.PASS for c in (chart, sec, news, events, prof, debt, R.promoter_check(promo, 0.0)))
         plan = R.trade_plan(df)
         v, why = R.verdict(chart, sec, news, events, company, plan)
         picks.append({"symbol": s, "company": names.get(s, s), "sector": ind, "verdict": v, "why": why,
                       "chart": chart, "sector_check": sec, "news": news, "events": events, "company_check": company,
+                      "all_pass": strict,
                       "plan": plan, "sec_id": ids.get(s)})
         time.sleep(0.3)
 
@@ -298,14 +325,17 @@ def cmd_scan():
         p["options"] = options_for(dd, p["symbol"], p["sec_id"], lot, p["plan"], today) if lot and p["sec_id"] \
             else {"fno": False}
 
-    rep = {"time": now_str(), "data_date": str(nifty.index[-1].date()), "nifty_1m": nifty_ret,
+    trend = R.nifty_trend(nifty.Close)
+    o_sym, o_row, o_note = option_candidate(picks, trend["above"])
+    rep = {"time": now_str(), "data_date": str(nifty.index[-1].date()), "nifty_1m": nifty_ret, "nifty_trend": trend,
+           "option_pick": {"symbol": o_sym, "strike": o_row and o_row["strike"], "note": o_note},
            "universe": len(uni), "rules": {"capital": R.CAPITAL, "risk": R.RISK_PER_TRADE, "max_per_stock": R.MAX_PER_STOCK,
                                            "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS,
                                            "opt_min_days": R.OPT_MIN_DAYS},
            "picks": picks, "watch": watch[:25]}
     REPORT.parent.mkdir(exist_ok=True)
     REPORT.write_text(json.dumps(rep, default=str, ensure_ascii=False, indent=1), encoding="utf-8")
-    added = add_paper_entries(picks, str(today))
+    added = add_paper_entries(picks, str(today), trend["above"])
     if added:
         try:
             import live_alerts
@@ -379,8 +409,9 @@ def _cmd_paper():
                 if not why:
                     continue
                 px = num(r.LastPrice, num(r.Entry))      # stock leg closed but no live premium: last known one
-            if option_mark(op, i, px, stamp) and not why:
-                why = "TRAIL"
+            due = option_mark(op, i, px, stamp)
+            if due and not why:
+                why = due
             try:
                 if not why and date.fromisoformat(str(r.Expiry)[:10]) - today <= timedelta(days=1):
                     why = "EXPIRY"

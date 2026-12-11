@@ -265,7 +265,7 @@ def _f(x):
 def swing_paper():
     """Both swing ledgers with totals. Equity and options are kept fully separate."""
     eq = _ledger(APP_DIR / "paper_equity.csv", ["Status", "Symbol", "Entry", "Qty", "PnL"])
-    op = _ledger(APP_DIR / "paper_options.csv", ["Status", "Symbol", "Entry", "Cost", "PnL", "PeakPnL", "TrailFloor"])
+    op = _ledger(APP_DIR / "paper_options.csv", ["Status", "Symbol", "Entry", "Cost", "PnL", "PeakPnL", "TrailFloor", "PremSL", "TgtLow", "TgtHigh", "RiskSL"])
     out = {}
     for name, df in (("eq", eq), ("op", op)):
         rows = df.to_dict("records")
@@ -550,18 +550,22 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div style="text-align:right">{% if o.fno %}<span class="badge buy">F&amp;O · lot {{ o.lot }}</span>{% else %}<span class="badge avoid">Not in F&amp;O</span>{% endif %}</div></div>
  {% if o.fno and o.calls %}
  <div class="meta" style="margin:10px 0">Expiry <b>{{ o.expiry }}</b> ({{ o.days }} days) · spot <b>{{ o.spot|inr }}</b> · read {{ o.read_at }}</div>
- <div class="tbl"><table><thead><tr><th>Call</th><th class="r">Premium</th><th class="r">Live</th><th class="r">Cost / lot = max loss</th><th class="r">Break-even</th><th class="r">× ₹1,000 rule</th><th class="r">Loss at stock SL*</th><th class="r">Delta · IV</th></tr></thead><tbody>
- {% for c in o.calls %}<tr><td><b>{{ c.kind }} {{ '%g'|format(c.strike) }} CE</b></td><td class="r num">{{ c.premium|inr }}</td>
+ <div class="tbl"><table><thead><tr><th>Call</th><th class="r">Premium</th><th class="r">Live</th><th class="r">Cost / lot = max loss</th><th class="r">Break-even</th><th class="r">× ₹1,000 rule</th><th class="r">Prem. SL · risk</th><th class="r">Target ₹2k–3k</th><th class="r">Loss at stock SL*</th><th class="r">Delta · IV</th></tr></thead><tbody>
+ {% set op_pick = sw.option_pick or {} %}
+ {% for c in o.calls %}<tr><td><b>{{ c.kind }} {{ '%g'|format(c.strike) }} CE</b>{% if op_pick.symbol == p.symbol and op_pick.strike == c.strike %} <span class="badge buy">Paper pick</span>{% endif %}</td><td class="r num">{{ c.premium|inr }}</td>
  <td class="r num livef" data-fid="{{ c.security_id or '' }}" data-kind="ochain"><span class="dim">–</span></td>
  <td class="r num">{{ c.cost|inr }}</td><td class="r num">{{ c.breakeven|inr }}</td><td class="r num {{ 'neg' if (c.x_risk or 0)>1 else 'pos' }}">{{ c.x_risk }}×</td>
+ <td class="r num">{% if c.sl_prem is defined %}{{ c.sl_prem|inr }} · <span class="{{ 'neg' if c.risk_sl > 1000 else 'pos' }}">{{ c.risk_sl|inr }}</span>{% else %}–{% endif %}</td>
+ <td class="r num pos">{% if c.tgt_lo is defined %}{{ c.tgt_lo|inr }}–{{ c.tgt_hi|inr }}{% else %}–{% endif %}</td>
  <td class="r num neg">{{ c.loss_at_sl_est|inr if c.loss_at_sl_est is defined and c.loss_at_sl_est is not none else '–' }}</td>
  <td class="r num">{{ '%.2f'|format(c.delta) if c.delta is not none else '–' }} · {{ '%.0f'|format(c.iv) if c.iv else '–' }}%</td></tr>{% endfor %}
  </tbody></table></div>
- {% set a = o.calls[0] %}<div class="why {{ 'neg' if (a.x_risk or 0)>1 else 'mut' }}">One {{ a.kind }} lot costs {{ a.cost|inr }}: that is {{ a.x_risk }}× the ₹1,000 risk rule{% if (a.x_risk or 0)>1 %} — the whole premium can be lost, so one lot breaks the rule{% endif %}.</div>
+ {% if op_pick.symbol == p.symbol %}<div class="why pos">Paper option trade: {{ '%g'|format(op_pick.strike) }} CE · {{ op_pick.note }}.</div>{% endif %}
  {% elif o.fno %}<div class="why warn">Option chain not read: {{ o.error or 'no data' }}</div>
  {% else %}<div class="why mut">No stock options on NSE for this stock — equity only.</div>{% endif %}
 </div>{% endfor %}
-<div class="why mut" style="margin-bottom:8px"><b>Options paper rules:</b> only {{ max_opts }} option trade open at a time, the top-ranked setup above (1 lot ATM call) · it closes when its stock hits the stock SL or target, after {{ hold_days }} days, or the day before expiry · profit lock: once its P&amp;L reaches +{{ trail_start|inr }}, it closes if P&amp;L falls back to +{{ trail_start|inr }}; above +{{ (trail_start + trail_gap)|inr }} the lock follows the peak minus {{ trail_gap|inr }} and never moves down. Checked every 5 minutes in market hours.</div>
+{% if sw and sw.option_pick %}<div class="why {{ 'pos' if sw.option_pick.symbol else 'warn' }}" style="margin-bottom:8px"><b>Today's option trade:</b> {% if sw.option_pick.symbol %}{{ sw.option_pick.symbol }} {{ '%g'|format(sw.option_pick.strike) }} CE · {{ sw.option_pick.note }}{% else %}none · {{ sw.option_pick.note }}{% endif %}{% if sw.nifty_trend and sw.nifty_trend.dma %} · Nifty {{ sw.nifty_trend.close|inr }} vs 50 DMA {{ sw.nifty_trend.dma|inr }}{% endif %}</div>{% endif %}
+<div class="why mut" style="margin-bottom:8px"><b>Options paper rules:</b> only {{ max_opts }} option trade open at a time, 1 lot, only for the top-ranked pick that passed every check the site can read, and only while Nifty is above its 50 DMA · strike: one whose rough gain at the stock target covers +{{ opt_target|inr }}, with the smallest risk down to the premium SL · premium SL {{ opt_sl_pct|int }}% under the entry premium · target: close at +{{ opt_target|inr }} P&amp;L · profit lock: once P&amp;L reaches +{{ trail_start|inr }}, it closes if P&amp;L falls back to +{{ trail_start|inr }} · it also closes when its stock hits the stock SL or target, after {{ hold_days }} days, or the day before expiry. Checked every minute in market hours, so an exit can land a little past its level.</div>
 <p class="dim" style="font-size:12px">* Rough estimate: delta × (entry − SL) × lot, ignores time decay and IV change. Options can lose the full premium.</p>
 {% else %}<div class="empty">No buy setup today, so no options to show.</div>{% endif %}
 </section>
@@ -577,7 +581,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% for t in wc %}<tr><td><b>{{ t.name }}</b></td><td data-l="Exit" class="num mut">{{ t.exit_date }}</td><td data-l="Reason"><span class="pill {{ t.reason }}">{{ t.reason }}</span></td><td data-l="P&amp;L" class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No paper trade closed this week.</div>{% endif %}
 </section>{% endif %}
-<section><div class="sh"><h2>Alerts</h2><p>Live check every 5 minutes in market hours: SL and target close the paper trade (and its option) at that price · watch triggers · new entries{% if al and al.last_check %} · last check {{ al.last_check }}{% endif %}{% if tg_on %} · also sent to Telegram{% endif %}</p></div>
+<section><div class="sh"><h2>Alerts</h2><p>Live check every minute in market hours: stock SL and target close the paper trade (and its option), option SL, target and profit lock close the option · watch triggers · new entries{% if al and al.last_check %} · last check {{ al.last_check }}{% endif %}{% if tg_on %} · also sent to Telegram{% endif %}</p></div>
 {% if al and al.log %}<div class="tbl"><table><thead><tr><th>Time</th><th>Alert</th></tr></thead><tbody>
 {% for a in al.log[:15] %}<tr><td class="num mut" style="white-space:nowrap">{{ a.at }}</td><td data-l="Alert" style="white-space:pre-line">{{ a.text }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No alerts yet.</div>{% endif %}
@@ -601,7 +605,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </section>
 
 {% set o = sp.op %}
-<section><div class="sh"><h2>Paper · Equity options</h2><p>Only {{ max_opts }} open at a time: 1 lot ATM call on the top-ranked F&amp;O stock that enters the equity ledger · closes when that stock hits its SL or target, at {{ hold_days }} days, the day before expiry, or at the profit lock (TRAIL) · separate P&amp;L</p></div>
+<section><div class="sh"><h2>Paper · Equity options</h2><p>Only {{ max_opts }} open at a time: 1 lot call on the top-ranked pick that passed every check · closes at +{{ opt_target|inr }} (TARGET), at its premium SL (SL), back at the +{{ trail_start|inr }} lock (TRAIL), when its stock hits its SL or target, at {{ hold_days }} days or the day before expiry · separate P&amp;L</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Premium paid (open)</div><div class="v num">{{ o.used|round|int|inr }}</div><div class="s">{{ o.open }} open · this is the max loss</div></div>
  <div class="kpi"><div class="l">Open P&amp;L</div><div class="v num {{ 'pos' if o.open_pnl>=0 else 'neg' }}" id="opOpenPnl">{{ o.open_pnl|round|int|inr }}</div><div class="s">live premium</div></div>
@@ -609,7 +613,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Profit factor</div><div class="v num">{{ o.pf if o.pf is not none else '–' }}</div><div class="s">closed trades</div></div>
 </div>
 {% if o.rows %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Date</th><th class="r">Lot</th><th class="r">Entry prem.</th><th class="r">Cost</th><th class="r">Break-even</th><th>Status</th><th class="r">Premium · time</th><th class="r">P&amp;L</th></tr></thead><tbody>
-{% for r in o.rows %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div>{% if r.open %}<div style="font-size:11.5px" class="{{ 'pos' if r.TrailFloor else 'dim' }}">{% if r.TrailFloor %}Profit lock {{ r.TrailFloor|inr }} · peak {{ r.PeakPnL|inr }}{% else %}Profit lock starts at +{{ trail_start|inr }}{% endif %}</div>{% endif %}</td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
+{% for r in o.rows %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div>{% if r.open %}<div style="font-size:11.5px" class="mut">prem. SL {{ r.PremSL|inr if r.PremSL else '–' }} · tgt {{ r.TgtLow|inr if r.TgtLow else '–' }}–{{ r.TgtHigh|inr if r.TgtHigh else '–' }}{% if r.RiskSL %} · risk {{ r.RiskSL|inr }}{% endif %}</div><div style="font-size:11.5px" class="{{ 'pos' if r.TrailFloor else 'dim' }}">{% if r.TrailFloor %}Profit lock {{ r.TrailFloor|inr }} · peak {{ r.PeakPnL|inr }}{% else %}Profit lock starts at +{{ trail_start|inr }}{% endif %}</div>{% endif %}</td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
 <td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td>
 {% if r.open %}<td class="r num livef" data-fid="{{ r.SecurityId }}" data-kind="popt" data-entry="{{ r.Entry }}" data-units="{{ r.units }}"><span class="ltp">{{ r.LastPrice|inr }}</span><span class="sub dim">{{ r.LastTime }}</span></td>
 <td class="r num poptpnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-fid="{{ r.SecurityId }}">{{ r.pnl|round|int|inr }}</td>
@@ -627,6 +631,9 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Avg win / avg loss</div><div class="v num"><span class="pos">{{ s.avg_win|inr if s.avg_win is not none else '–' }}</span> / <span class="neg">{{ s.avg_loss|inr if s.avg_loss is not none else '–' }}</span></div><div class="s">avg {{ s.avg_days }} days held</div></div>
  <div class="kpi"><div class="l">Max drawdown</div><div class="v num neg">{{ s.max_dd|inr }}</div><div class="s">{{ s.max_dd_pct }}% from the peak</div></div>
 </div>
+{% if bt.compare %}<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Option-quality filters on the stock side</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Profit factor</th><th class="r">P&amp;L</th><th class="r">Max drawdown</th></tr></thead><tbody>
+{% for c in bt.compare %}<tr><td><b>{{ c.label }}</b></td><td data-l="Trades" class="r num">{{ c.trades }}</td><td data-l="Win rate" class="r num">{{ c.win_rate if c.win_rate is not none else '–' }}%</td><td data-l="Profit factor" class="r num">{{ c.profit_factor if c.profit_factor is not none else '–' }}</td><td data-l="P&amp;L" class="r num {{ 'pos' if c.total_pnl>=0 else 'neg' }}">{{ c.total_pnl|inr }}</td><td data-l="Max drawdown" class="r num neg">{{ c.max_dd|inr }}</td></tr>{% endfor %}
+</tbody></table><div class="dim" style="font-size:11.5px;padding:6px 2px">Stock trades only: there are no old option prices, so the option SL, target and profit lock are not in this test.</div></div>{% endif %}
 {% if bt.path %}<div class="card" style="margin-bottom:12px"><div class="meta" style="margin-bottom:6px">Account value · low {{ bt.lo|inr }} · high {{ bt.hi|inr }}</div>
 <svg viewBox="0 0 600 150" preserveAspectRatio="none" style="width:100%;height:150px;display:block">{% if bt.base_y is not none %}<line x1="0" x2="600" y1="{{ bt.base_y }}" y2="{{ bt.base_y }}" stroke="#5d6a83" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke"/>{% endif %}
 <polyline points="{{ bt.path }}" fill="none" stroke="#818cf8" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
@@ -830,7 +837,7 @@ def home():
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
                                   tg_on=T.configured(read_env()), al=load_json("alerts_state.json"),
-                                  trail_start=R.TRAIL_START, trail_gap=R.TRAIL_GAP)
+                                  trail_start=R.TRAIL_START, opt_target=R.OPT_TARGET, opt_sl_pct=R.OPT_SL_PCT)
 
 
 @app.post("/run")

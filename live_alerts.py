@@ -1,11 +1,11 @@
-"""Live paper-trade alerts during market hours (cron every 5 minutes, Mon-Fri).
+"""Live paper-trade alerts during market hours (cron every minute, Mon-Fri).
 
 Every run reads Dhan's live quotes (read-only) for:
   * open Equity swing paper trades: price at or below the SL closes the paper trade at that price
     (status SL), price at or above the target closes it (status TARGET). Its option paper trade, if any,
     closes at the same moment at the live premium.
-  * the open option paper trade: once its P&L reaches +Rs 2,000 a profit lock starts at +Rs 2,000 and
-    follows the peak P&L minus Rs 1,000 (never down); falling back to it closes the option (status TRAIL).
+  * the open option paper trade: closes at +Rs 3,000 P&L (TARGET), at its premium SL (SL), or, once P&L
+    has reached +Rs 2,000, when it falls back to +Rs 2,000 (TRAIL). The stock paper trade stays open.
   * the watch list of the last swing scan: price above the trigger (the day's high that a bullish
     candle has to beat) sends a heads-up once a day. No paper trade is opened for it.
 The 15-day time exit stays with the daily 3:45 PM paper update. New paper entries are announced by
@@ -153,18 +153,6 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
         px = {eq_ids[sid]: v["ltp"] for (seg, sid), v in q.items() if seg == "NSE_EQ" and sid in eq_ids}
         prem = {sid: v["ltp"] for (seg, sid), v in q.items() if seg == "NSE_FNO"}
 
-        for i, r in open_op.iterrows():                      # premium, P&L and the profit lock
-            p = prem.get(str(r.SecurityId).split(".")[0])
-            if p is None or not swing.option_mark(op, i, p, stamp):
-                continue
-            peak, floor = op.at[i, "PeakPnL"], op.at[i, "TrailFloor"]
-            pnl = swing.close_option(op, i, p, "TRAIL", today, stamp)
-            msgs.append((f"trail|{r.Contract}|{r.Date}",
-                         f"StockDesk profit lock: {r.Contract} closed at premium {T.inr(p)}\n"
-                         f"Peak P&L {T.inr(peak, signed=True)}, lock {T.inr(floor, signed=True)}, "
-                         f"booked {T.inr(pnl, signed=True)} after charges. The stock paper trade stays open.\n"
-                         f"Paper trading only, no order placed."))
-
         for i, r in open_eq.iterrows():
             ltp = px.get(r.Symbol)
             if ltp is None:
@@ -184,6 +172,20 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
                 opt_note = f"Option {o.Contract} closed too at {T.inr(p)}: P&L {T.inr(opnl, signed=True)}"
             msgs.append((f"exit|{r.Symbol}|{r.Date}|{why}",
                          exit_message(r.Symbol, why, ltp, r.to_dict(), pnl, opt_note)))
+
+        heads = {"TARGET": "option target", "SL": "option SL", "TRAIL": "profit lock"}
+        for i, r in op[op.Status == "OPEN"].iterrows():                      # premium target / SL / profit lock
+            p = prem.get(str(r.SecurityId).split(".")[0])
+            why = swing.option_mark(op, i, p, stamp) if p is not None else None
+            if not why:
+                continue
+            peak, lv = op.at[i, "PeakPnL"], swing.option_levels(op.loc[i])
+            pnl = swing.close_option(op, i, p, why, today, stamp)
+            msgs.append((f"opt{why.lower()}|{r.Contract}|{r.Date}",
+                         f"StockDesk {heads[why]}: {r.Contract} closed at premium {T.inr(p)}\n"
+                         f"Entry {T.inr(r.Entry)}, SL {T.inr(lv['sl_prem'])}, target {T.inr(lv['tgt_lo'])}-{T.inr(lv['tgt_hi'])}, "
+                         f"peak P&L {T.inr(peak, signed=True)}. Booked {T.inr(pnl, signed=True)} after charges. "
+                         f"The stock paper trade stays open.\nPaper trading only, no order placed."))
 
         open_now = set(eq[eq.Status == "OPEN"].Symbol)
         for w in watch:
