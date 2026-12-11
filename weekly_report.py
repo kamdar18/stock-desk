@@ -16,7 +16,7 @@ import swing_rules as R
 import telegram_notify as T
 
 OUT = swing.HERE / "reports" / "weekly_latest.json"
-CLOSED = ("SL", "TARGET", "TIME", "EXPIRY")
+CLOSED = ("SL", "TARGET", "TIME", "EXPIRY", "TRAIL")
 
 
 def week_bounds(today: date) -> tuple[date, date]:

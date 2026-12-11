@@ -4,6 +4,8 @@ Every run reads Dhan's live quotes (read-only) for:
   * open Equity swing paper trades: price at or below the SL closes the paper trade at that price
     (status SL), price at or above the target closes it (status TARGET). Its option paper trade, if any,
     closes at the same moment at the live premium.
+  * the open option paper trade: once its P&L reaches +Rs 2,000 a profit lock starts at +Rs 2,000 and
+    follows the peak P&L minus Rs 1,000 (never down); falling back to it closes the option (status TRAIL).
   * the watch list of the last swing scan: price above the trigger (the day's high that a bullish
     candle has to beat) sends a heads-up once a day. No paper trade is opened for it.
 The 15-day time exit stays with the daily 3:45 PM paper update. New paper entries are announced by
@@ -151,11 +153,17 @@ def check(quotes_fn, ids: dict, today: str | None = None, stamp: str | None = No
         px = {eq_ids[sid]: v["ltp"] for (seg, sid), v in q.items() if seg == "NSE_EQ" and sid in eq_ids}
         prem = {sid: v["ltp"] for (seg, sid), v in q.items() if seg == "NSE_FNO"}
 
-        for i, r in open_op.iterrows():                      # keep the option premium current on the site
+        for i, r in open_op.iterrows():                      # premium, P&L and the profit lock
             p = prem.get(str(r.SecurityId).split(".")[0])
-            if p is not None:
-                units = swing.num(r.Lot) * swing.num(r.Lots, 1)
-                swing.put(op, i, ["LastPrice", "LastTime", "PnL"], [p, stamp, round((p - swing.num(r.Entry)) * units)])
+            if p is None or not swing.option_mark(op, i, p, stamp):
+                continue
+            peak, floor = op.at[i, "PeakPnL"], op.at[i, "TrailFloor"]
+            pnl = swing.close_option(op, i, p, "TRAIL", today, stamp)
+            msgs.append((f"trail|{r.Contract}|{r.Date}",
+                         f"StockDesk profit lock: {r.Contract} closed at premium {T.inr(p)}\n"
+                         f"Peak P&L {T.inr(peak, signed=True)}, lock {T.inr(floor, signed=True)}, "
+                         f"booked {T.inr(pnl, signed=True)} after charges. The stock paper trade stays open.\n"
+                         f"Paper trading only, no order placed."))
 
         for i, r in open_eq.iterrows():
             ltp = px.get(r.Symbol)

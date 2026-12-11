@@ -265,7 +265,7 @@ def _f(x):
 def swing_paper():
     """Both swing ledgers with totals. Equity and options are kept fully separate."""
     eq = _ledger(APP_DIR / "paper_equity.csv", ["Status", "Symbol", "Entry", "Qty", "PnL"])
-    op = _ledger(APP_DIR / "paper_options.csv", ["Status", "Symbol", "Entry", "Cost", "PnL"])
+    op = _ledger(APP_DIR / "paper_options.csv", ["Status", "Symbol", "Entry", "Cost", "PnL", "PeakPnL", "TrailFloor"])
     out = {}
     for name, df in (("eq", eq), ("op", op)):
         rows = df.to_dict("records")
@@ -472,7 +472,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .tab{display:none}.tab.on{display:block}
 .checks{margin-top:10px;display:grid;gap:5px;font-size:12px}.ck{display:flex;gap:8px;align-items:baseline}.ck .chip{flex:0 0 auto}
 .chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
-.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}
+.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
 .dists{display:block;font-size:11.5px;margin-top:2px}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
@@ -561,7 +561,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  {% elif o.fno %}<div class="why warn">Option chain not read: {{ o.error or 'no data' }}</div>
  {% else %}<div class="why mut">No stock options on NSE for this stock — equity only.</div>{% endif %}
 </div>{% endfor %}
-<div class="why mut" style="margin-bottom:8px"><b>Options paper rules:</b> only {{ max_opts }} option trade open at a time, the top-ranked setup above (1 lot ATM call) · it closes when its stock hits the stock SL or target, after {{ hold_days }} days, or the day before expiry, checked at the daily scan.</div>
+<div class="why mut" style="margin-bottom:8px"><b>Options paper rules:</b> only {{ max_opts }} option trade open at a time, the top-ranked setup above (1 lot ATM call) · it closes when its stock hits the stock SL or target, after {{ hold_days }} days, or the day before expiry · profit lock: once its P&amp;L reaches +{{ trail_start|inr }}, it closes if P&amp;L falls back to +{{ trail_start|inr }}; above +{{ (trail_start + trail_gap)|inr }} the lock follows the peak minus {{ trail_gap|inr }} and never moves down. Checked every 5 minutes in market hours.</div>
 <p class="dim" style="font-size:12px">* Rough estimate: delta × (entry − SL) × lot, ignores time decay and IV change. Options can lose the full premium.</p>
 {% else %}<div class="empty">No buy setup today, so no options to show.</div>{% endif %}
 </section>
@@ -601,7 +601,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </section>
 
 {% set o = sp.op %}
-<section><div class="sh"><h2>Paper · Equity options</h2><p>Only {{ max_opts }} open at a time: 1 lot ATM call on the top-ranked F&amp;O stock that enters the equity ledger · closes when that stock hits its SL or target, at {{ hold_days }} days, or the day before expiry · separate P&amp;L</p></div>
+<section><div class="sh"><h2>Paper · Equity options</h2><p>Only {{ max_opts }} open at a time: 1 lot ATM call on the top-ranked F&amp;O stock that enters the equity ledger · closes when that stock hits its SL or target, at {{ hold_days }} days, the day before expiry, or at the profit lock (TRAIL) · separate P&amp;L</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Premium paid (open)</div><div class="v num">{{ o.used|round|int|inr }}</div><div class="s">{{ o.open }} open · this is the max loss</div></div>
  <div class="kpi"><div class="l">Open P&amp;L</div><div class="v num {{ 'pos' if o.open_pnl>=0 else 'neg' }}" id="opOpenPnl">{{ o.open_pnl|round|int|inr }}</div><div class="s">live premium</div></div>
@@ -609,7 +609,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Profit factor</div><div class="v num">{{ o.pf if o.pf is not none else '–' }}</div><div class="s">closed trades</div></div>
 </div>
 {% if o.rows %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Date</th><th class="r">Lot</th><th class="r">Entry prem.</th><th class="r">Cost</th><th class="r">Break-even</th><th>Status</th><th class="r">Premium · time</th><th class="r">P&amp;L</th></tr></thead><tbody>
-{% for r in o.rows %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div></td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
+{% for r in o.rows %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div>{% if r.open %}<div style="font-size:11.5px" class="{{ 'pos' if r.TrailFloor else 'dim' }}">{% if r.TrailFloor %}Profit lock {{ r.TrailFloor|inr }} · peak {{ r.PeakPnL|inr }}{% else %}Profit lock starts at +{{ trail_start|inr }}{% endif %}</div>{% endif %}</td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
 <td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td>
 {% if r.open %}<td class="r num livef" data-fid="{{ r.SecurityId }}" data-kind="popt" data-entry="{{ r.Entry }}" data-units="{{ r.units }}"><span class="ltp">{{ r.LastPrice|inr }}</span><span class="sub dim">{{ r.LastTime }}</span></td>
 <td class="r num poptpnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-fid="{{ r.SecurityId }}">{{ r.pnl|round|int|inr }}</td>
@@ -829,7 +829,8 @@ def home():
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
-                                  tg_on=T.configured(read_env()), al=load_json("alerts_state.json"))
+                                  tg_on=T.configured(read_env()), al=load_json("alerts_state.json"),
+                                  trail_start=R.TRAIL_START, trail_gap=R.TRAIL_GAP)
 
 
 @app.post("/run")
