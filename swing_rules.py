@@ -84,6 +84,7 @@ MAX_PLEDGE_PCT = 5.0
 FINANCIAL_INDUSTRIES = {"Financial Services"}
 
 OPT_MIN_DAYS = _env_num("OPT_MIN_DAYS", 15)           # expiry at least this many calendar days away
+OPT_NEXT_MONTH_DAYS = 30                              # "next month" switch on the site: at least this many days
 OPT_COST_PCT = 0.10                                   # rough per-side charges on premium
 MAX_OPEN_OPTIONS = _env_num("SWING_MAX_OPTIONS", 1)   # options paper: one trade at a time (top-ranked setup)
 TRAIL_START = _env_num("SWING_TRAIL_START", 2000.0)  # options paper: once P&L reaches this, lock it in
@@ -605,6 +606,33 @@ def fno_lots(scrip: pd.DataFrame) -> dict:
             except (TypeError, ValueError):
                 pass
     return out
+
+
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_settings.json")
+
+
+def paper_settings(path: str | None = None) -> dict:
+    """Switches set on the site's Paper trading tab (read fresh each time, so the scan sees a change)."""
+    import json
+    try:
+        with open(path or SETTINGS_FILE, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        d = {}
+    return {"opt_next_month": bool(d.get("opt_next_month", False))}
+
+
+def save_paper_settings(path: str | None = None, **changes) -> dict:
+    import json
+    d = {**paper_settings(path), **{k: bool(v) for k, v in changes.items() if k == "opt_next_month"}}
+    with open(path or SETTINGS_FILE, "w", encoding="utf-8") as fh:
+        json.dump(d, fh)
+    return d
+
+
+def opt_min_days(path: str | None = None) -> int:
+    """Days the option expiry must be away: 15 by default, 30 (next month's expiry) when the switch is on."""
+    return int(OPT_NEXT_MONTH_DAYS if paper_settings(path)["opt_next_month"] else OPT_MIN_DAYS)
 
 
 def pick_expiry(expiries, today: date, min_days: int = OPT_MIN_DAYS):

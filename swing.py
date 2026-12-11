@@ -267,7 +267,7 @@ def nifty200(ds):
 
 def options_for(dd: DhanData, sym, sec_id, lot, plan, today):
     try:
-        exp = R.pick_expiry(dd.expiries(sec_id), today)
+        exp = R.pick_expiry(dd.expiries(sec_id), today, R.opt_min_days())
         if not exp:
             return {"fno": True, "lot": lot, "error": "no expiry found"}
         chain = dd.option_chain(sec_id, exp.isoformat())
@@ -421,7 +421,8 @@ def cmd_scan():
            "option_pick": {"symbol": o_sym, "strike": o_row and o_row["strike"], "note": o_note},
            "universe": len(uni), "rules": {"capital": R.CAPITAL, "risk": R.RISK_PER_TRADE, "max_per_stock": R.MAX_PER_STOCK,
                                            "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS,
-                                           "opt_min_days": R.OPT_MIN_DAYS},
+                                           "opt_min_days": R.opt_min_days(),
+                                           "opt_next_month": R.paper_settings()["opt_next_month"]},
            "picks": picks, "watch": watch[:25]}
     rep["setup"] = R.SETUP
     for p in picks:                                   # final word for the "why not" lookup

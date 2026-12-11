@@ -463,3 +463,32 @@ def test_setup_override_and_backtest_setups(tmp_path):
     brk = B.simulate(data, list(data), sector_of, nifty, prep=prep, setup="breakout", min_score=None)
     assert all(t["setup"] == "breakout" for t in brk["trades"])
     assert {t["setup"] for t in both["trades"]} <= {"pullback", "breakout"}
+
+
+def test_next_month_expiry_switch():
+    from datetime import date
+    exps = ["2026-12-29", "2027-01-26", "2027-02-23"]
+    assert R.opt_min_days() == 15 and R.paper_settings() == {"opt_next_month": False}      # default unchanged
+    assert str(R.pick_expiry(exps, date(2026, 12, 11), R.opt_min_days())) == "2026-12-29"
+    R.save_paper_settings(opt_next_month=True)
+    assert R.opt_min_days() == 30
+    assert str(R.pick_expiry(exps, date(2026, 12, 11), R.opt_min_days())) == "2027-01-26"   # January, not 29 Dec
+    assert str(R.pick_expiry(exps, date(2026, 12, 30), R.opt_min_days())) == "2027-02-23"
+    R.save_paper_settings(opt_next_month=False)
+    assert R.opt_min_days() == 15
+
+
+def test_scan_uses_next_month_when_switched_on(monkeypatch, tmp_path):
+    import json
+    import swing
+    from test_swing_scan import fake_modules
+    fake_modules(monkeypatch, tmp_path)
+    monkeypatch.setattr(R, "MIN_RR_RESIST", 0.5)
+    monkeypatch.setattr(R, "MIN_SCORE", 50.0)
+    R.save_paper_settings(opt_next_month=True)
+    seen = []
+    real = R.pick_expiry
+    monkeypatch.setattr(R, "pick_expiry", lambda e, t, d=R.OPT_MIN_DAYS: seen.append(d) or real(e, t, d))
+    swing.cmd_scan()
+    rep = json.loads((tmp_path / "swing_latest.json").read_text())
+    assert seen and set(seen) == {30} and rep["rules"]["opt_min_days"] == 30 and rep["rules"]["opt_next_month"] is True

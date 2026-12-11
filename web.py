@@ -594,6 +594,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% if guard %}<section>{% if guard.paused %}<div class="why neg" style="margin-bottom:8px"><b>Safety stop is on</b> since {{ guard.since }}: paper is {{ guard.drawdown|inr }} below its peak {{ guard.peak|inr }} (limit {{ guard.limit|inr }}). No new paper trades until you resume; open trades keep their SL and target.
 <form method="post" action="/paper/resume" style="margin-top:8px"><button class="btn primary">Resume paper trading</button></form></div>
 {% else %}<div class="why mut" style="margin-bottom:8px">Safety stop: new paper trades pause if paper falls {{ guard.limit|inr }} below its peak · now {{ guard.drawdown|inr }} below the peak {{ guard.peak|inr }}</div>{% endif %}</section>{% endif %}
+<section><div class="why mut" style="margin-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><b>Option expiry:</b> {% if opt_next %}next month's expiry (at least {{ next_days }} days away){% else %}this month's expiry if at least {{ base_days }} days are left, else next month{% endif %} · applies from the next scan; open trades keep their expiry</span>
+<form method="post" action="/paper/opt-expiry" style="margin:0"><input type="hidden" name="on" value="{{ '0' if opt_next else '1' }}"><button class="btn {{ '' if opt_next else 'primary' }}">{{ 'Back to this month' if opt_next else 'Use next month expiry' }}</button></form></div></section>
 {% if wk %}<section><div class="sh"><h2>This week · {{ wk.from }} to {{ wk.to }}</h2><p>Weekly report from {{ wk.time }} · made every Saturday 9 AM{% if tg_on %}, also sent to Telegram{% endif %}</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Equity · week P&amp;L</div><div class="v num {{ 'pos' if wk.equity.week_pnl>=0 else 'neg' }}">{{ wk.equity.week_pnl|inr }}</div><div class="s">{{ wk.equity.closed|length }} closed · {{ wk.equity.wins }} win · {{ wk.equity.opened|length }} opened</div></div>
@@ -885,7 +887,9 @@ def home():
                                   min_score=R.MIN_SCORE, max_new=R.MAX_NEW_PER_DAY, min_rr=R.MIN_RR_RESIST,
                                   nifty_filter=R.NIFTY_FILTER, rules_ov=R.override_info(), sc=load_json("selfcheck.json"),
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
-                                  why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today)
+                                  why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
+                                  opt_next=R.paper_settings()["opt_next_month"], next_days=R.OPT_NEXT_MONTH_DAYS,
+                                  base_days=int(R.OPT_MIN_DAYS))
 
 
 @app.post("/rules/use")
@@ -906,6 +910,12 @@ def rules_use():
 def rules_default():
     R.clear_overrides()
     return redirect("/")
+
+
+@app.post("/paper/opt-expiry")
+def paper_opt_expiry():
+    R.save_paper_settings(opt_next_month=request.form.get("on") == "1")
+    return redirect("/#paper")
 
 
 @app.post("/paper/resume")
