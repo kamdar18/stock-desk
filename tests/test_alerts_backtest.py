@@ -520,3 +520,44 @@ def test_minute_check_moves_the_comparison_quietly(files):
     a = pd.read_csv(swing.ALT_FILE)
     assert a.Status[0] == "TARGET" and a.PnL[0] > 3000           # +Rs 3,375 on the other expiry: closed, no alert
     assert pd.read_csv(swing.OPT_FILE).Status[0] == "OPEN"       # the paper option is untouched
+
+
+# ---------------------------------------------------------------- stop-loss test
+def test_sl_methods_set_the_stop_and_the_dma_exit():
+    df = random_stock(5)
+    data = {"A": df}
+    pr = {"_data": data}
+    dt = df.index[300]
+    entry = float(df.Close.loc[dt])
+    assert B.sl_stop(pr, data, "A", dt, None) is None                              # SL now: trade_plan's own
+    low5 = B.sl_stop(pr, data, "A", dt, {"kind": "low", "n": 5})
+    assert abs(low5 - float(df.Low.iloc[296:301].min()) * (1 - R.STOP_BUFFER)) < 1e-9
+    a = float(B.atr(df).loc[dt])
+    assert abs(B.sl_stop(pr, data, "A", dt, {"kind": "atr", "k": 1.5}) - (entry - 1.5 * a)) < 1e-9
+    m = float(df.Close.rolling(50).mean().loc[dt])
+    assert abs(B.sl_stop(pr, data, "A", dt, {"kind": "dma50"}) - m * (1 - R.STOP_BUFFER)) < 1e-9
+    plan = R.trade_plan(df.loc[:dt], stop=entry - 2 * a)
+    assert plan["stop"] == round(entry - 2 * a, 2) and plan["target"] == round(entry + R.REWARD_RISK * (entry - plan["stop"]), 2)
+    p = {"target": 110.0, "held": 3}
+    assert B.dma_exit(p, {"Open": 100, "High": 111, "Low": 95, "Close": 96}, 98.0, 15) == (110.0, "TARGET")
+    assert B.dma_exit(p, {"Open": 100, "High": 104, "Low": 95, "Close": 96}, 98.0, 15) == (96, "SL")
+    assert B.dma_exit(p, {"Open": 100, "High": 104, "Low": 95, "Close": 99}, 98.0, 15) is None   # intraday dip under is fine
+    assert B.dma_exit({**p, "held": 15}, {"Open": 100, "High": 104, "Low": 95, "Close": 99}, 98.0, 15) == (99, "TIME")
+
+
+def test_sl_study_runs_every_method_on_both_setups():
+    data = {f"S{i}": random_stock(i) for i in range(12)}
+    sector_of = {s: ("IT" if i % 2 else "Auto") for i, s in enumerate(data)}
+    nifty = random_stock(99)
+    nifty["Close"] = 100.0
+    st = B.sl_study(data, list(data), sector_of, nifty, min_train_trades=1)
+    assert [b["key"] for b in st["bases"]] == ["score", "best"]
+    for b in st["bases"]:
+        assert [r["key"] for r in b["rows"]] == ["now", "low5", "atr1", "atr15", "atr2", "dma50"]
+        assert 0 <= b["best"] < 6 and b["verdict"] and (b["proven"] is None or b["proven"] == b["best"])
+        for r in b["rows"]:
+            assert r["trades"] == r["train"]["trades"] + r["test"]["trades"]
+            assert sum(e["trades"] for e in r["exits"]) == r["trades"]
+    now = B.simulate(data, list(data), sector_of, nifty)
+    assert st["bases"][0]["rows"][0]["trades"] == len(now["trades"])               # "SL now" row = the normal backtest
+    json.dumps(st, default=str)

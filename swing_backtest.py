@@ -12,6 +12,7 @@ are missing (survivorship bias). Entries are at the signal day's close.
     python swing_backtest.py             # writes reports/swing_backtest.json
     python swing_backtest.py --if-stale  # only if that file is older than 6 days (used by run_daily.sh)
     python swing_backtest.py --selfcheck # weekly walk-forward check of rule changes -> reports/selfcheck.json
+    python swing_backtest.py --sl-study  # stop-loss test (10/5-day low, 1/1.5/2 ATR, 50 DMA) -> reports/sl_study.json
 """
 from __future__ import annotations
 
@@ -101,17 +102,76 @@ def prepare(data: dict, universe, sector_of: dict, nifty: pd.DataFrame) -> dict:
     above = pd.DataFrame({s: data[s].Close > data[s].Close.rolling(50).mean() for s in data}).reindex(nifty.index)
     breadth = above.mean(axis=1)
     return {"sig": sig, "brk": brk, "sec": sec, "nret": nret, "feats": feats, "breadth": breadth,
-            "n_dma": nifty.Close.rolling(R.NIFTY_DMA).mean()}
+            "n_dma": nifty.Close.rolling(R.NIFTY_DMA).mean(), "_data": data}
+
+
+# ---------------------------------------------------------------- stop-loss test
+SL_METHODS = [("now", "Under the 10-day low (SL now)", None),
+              ("low5", "Under the 5-day low", {"kind": "low", "n": 5}),
+              ("atr1", "1 ATR under entry", {"kind": "atr", "k": 1.0}),
+              ("atr15", "1.5 ATR under entry", {"kind": "atr", "k": 1.5}),
+              ("atr2", "2 ATR under entry", {"kind": "atr", "k": 2.0}),
+              ("dma50", "Exit on a close under the 50 DMA", {"kind": "dma50"})]
+ATR_DAYS = 14
+
+
+def atr(df: pd.DataFrame, n: int = ATR_DAYS) -> pd.Series:
+    """Average true range: the stock's usual daily move over the last n days (simple average)."""
+    pc = df.Close.shift(1)
+    tr = pd.concat([df.High - df.Low, (df.High - pc).abs(), (df.Low - pc).abs()], axis=1).max(axis=1)
+    return tr.rolling(n).mean()
+
+
+def _cached(pr: dict, name: str, sym: str, make):
+    store = pr.setdefault(name, {})
+    if sym not in store:
+        store[sym] = make()
+    return store[sym]
+
+
+def sma50(pr: dict, sym: str) -> pd.Series:
+    return _cached(pr, "_sma50", sym, lambda: pr["_data"][sym].Close.rolling(50).mean())
+
+
+def sl_stop(pr: dict, data: dict, sym: str, dt, sl: dict | None):
+    """The stop price for a trade opened at dt's close, or None for the SL in use now.
+    The plan's 1.5% to 8% risk limits and Rs 1,000 sizing still apply to every method."""
+    if not sl:
+        return None
+    df = data[sym]
+    entry = float(df.Close.loc[dt])
+    if sl["kind"] == "low":
+        return float(df.Low.loc[:dt].iloc[-int(sl["n"]):].min()) * (1 - R.STOP_BUFFER)
+    if sl["kind"] == "atr":
+        a = float(_cached(pr, "_atr", sym, lambda: atr(df)).get(dt, float("nan")))
+        return entry - float(sl["k"]) * a if a == a else entry       # NaN -> no valid stop, plan rejects it
+    if sl["kind"] == "dma50":
+        m = float(sma50(pr, sym).get(dt, float("nan")))
+        return m * (1 - R.STOP_BUFFER) if m == m else entry          # sizing only; the exit is on the close
+    raise ValueError(sl)
+
+
+def dma_exit(p: dict, bar, dma: float, hold_days: int):
+    """50 DMA stop: out at the close once the stock closes under its 50 DMA. A target order sitting in the
+    market fills during the day before that close is known, so the target is checked first."""
+    if bar["High"] >= p["target"]:
+        return max(bar["Open"], p["target"]), "TARGET"
+    if dma == dma and bar["Close"] < dma:
+        return bar["Close"], "SL"
+    if p["held"] >= hold_days:
+        return bar["Close"], "TIME"
+    return None
 
 
 def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_filter: bool | None = None,
              max_pos: int | None = None, top_only: bool = False, min_score="current", max_new: int | None = None,
              hold_days: int | None = None, reward_risk: float | None = None, min_rr: float | None = None,
-             prep: dict | None = None, setup: str | None = None) -> dict:
+             prep: dict | None = None, setup: str | None = None, sl: dict | None = None) -> dict:
     """Portfolio simulation of the equity rules. Defaults = the rules in force now (pick score on).
     min_score=None: the old rules with no pick score (every signal ranked by sector strength).
     nifty_filter: no new entries while Nifty closes under its 50 DMA. top_only: only the day's best signal.
-    max_pos: open trades allowed (default R.MAX_POSITIONS)."""
+    max_pos: open trades allowed (default R.MAX_POSITIONS).
+    sl: another stop loss for the stop-loss test (see SL_METHODS); None = the SL in use now."""
     cur = current_rules()
     min_score = cur["min_score"] if min_score == "current" else min_score
     nifty_filter = cur["nifty_filter"] if nifty_filter is None else nifty_filter
@@ -122,6 +182,7 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
     setup = cur["setup"] if setup is None else setup
     max_pos = R.MAX_POSITIONS if max_pos is None else max_pos
     pr = prep or prepare(data, universe, sector_of, nifty)
+    pr.setdefault("_data", data)
     sec, nret, feats, breadth, n_dma = pr["sec"], pr["nret"], pr["feats"], pr["breadth"], pr["n_dma"]
     pull, brk = pr["sig"], pr.get("brk") or {}
     if setup == "breakout":
@@ -142,7 +203,10 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 continue
             bar = df.loc[dt]
             p["held"] += 1
-            hit = R.equity_exit({"SL": p["sl"], "Target": p["target"]}, bar, p["held"], hold_days)
+            if p.get("dma"):
+                hit = dma_exit(p, bar, float(sma50(pr, p["symbol"]).get(dt, float("nan"))), hold_days)
+            else:
+                hit = R.equity_exit({"SL": p["sl"], "Target": p["target"]}, bar, p["held"], hold_days)
             if hit:
                 px, why = round(float(hit[0]), 2), hit[1]
                 pnl = R.net_pnl(p["entry"], px, p["qty"])
@@ -164,7 +228,7 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 cands.append((-(sr if sr is not None else -1), s, sr, nr))
         ranked = []
         for key, s, sr, nr in sorted(cands):
-            plan = R.trade_plan(data[s].loc[:dt], reward_risk=reward_risk)
+            plan = R.trade_plan(data[s].loc[:dt], reward_risk=reward_risk, stop=sl_stop(pr, data, s, dt, sl))
             if not plan.get("ok"):
                 continue
             sc = None
@@ -190,7 +254,8 @@ def simulate(data: dict, universe, sector_of: dict, nifty: pd.DataFrame, nifty_f
                 continue
             how = kind[s] if kind else ("pullback" if dt in pull[s].index and pull[s].loc[dt] else "breakout")
             open_pos.append({"symbol": s, "date": str(dt.date()), "entry": plan["entry"], "sl": plan["stop"],
-                             "target": plan["target"], "qty": plan["qty"], "held": 0, "score": sc, "setup": how})
+                             "target": plan["target"], "qty": plan["qty"], "held": 0, "score": sc, "setup": how,
+                             "dma": bool(sl and sl.get("kind") == "dma50")})
         unreal = sum((float(data[p["symbol"]].Close.get(dt, p["entry"])) - p["entry"]) * p["qty"] for p in open_pos)
         curve.append((str(dt.date()), round(R.CAPITAL + realised + unreal)))
     return {"trades": trades, "curve": curve,
@@ -345,6 +410,63 @@ def self_check(data, universe, sector_of, nifty, prep=None, min_train_trades: in
                         "No change did better than the rules now on the unseen months. Keep the rules as they are.")}
 
 
+SL_FILE = swing.HERE / "reports" / "sl_study.json"
+SL_BASES = [("score", "Rules now (up to 4 open)", {}),
+            ("best", "Only the day's best pick, 1 open at a time (like the option trade)",
+             {"nifty_filter": True, "top_only": True, "max_pos": 1})]
+
+
+def _ratio(st: dict):
+    """P&L for each rupee of the worst dip: higher means more profit for the pain."""
+    return round(st["total_pnl"] / st["max_dd"], 2) if st["max_dd"] else None
+
+
+def sl_study(data, universe, sector_of, nifty, prep=None, min_train_trades: int = 15) -> dict:
+    """Stop-loss test. Every SL method is run on the same history with the same entries, sizing (Rs 1,000
+    risk, 1.5%-8% stop) and 2x target. Like the self-check, the best is picked on the older data only and
+    then checked on the last TEST_DAYS it was not picked on. Nothing on the site or in paper trading changes."""
+    prep = prep or prepare(data, universe, sector_of, nifty)
+    end = nifty.index[-1]
+    cut = str((end - pd.Timedelta(days=TEST_DAYS)).date())
+    out = []
+    for bkey, blabel, kw in SL_BASES:
+        rows = []
+        for key, label, sl in SL_METHODS:
+            sim = simulate(data, universe, sector_of, nifty, prep=prep, sl=sl, **kw)
+            whole = stats(sim["trades"], sim["curve"])
+            tr, te = (_split_stats(sim["trades"], sim["curve"], cut, part) for part in ("train", "test"))
+            rows.append({"key": key, "label": label, **whole, "ratio": _ratio(whole), "exits": by_reason(sim["trades"]),
+                         "by": {e["reason"]: e["trades"] for e in by_reason(sim["trades"])},
+                         "avg_risk_pct": round(sum((t["entry"] - t["sl"]) / t["entry"] * 100 for t in sim["trades"])
+                                               / len(sim["trades"]), 2) if sim["trades"] else None,
+                         "train": {**tr, "ratio": _ratio(tr)}, "test": {**te, "ratio": _ratio(te)}})
+
+        def k(r):
+            t = r["train"]
+            return (t["trades"] >= min_train_trades, t["total_pnl"] > 0, t["ratio"] if t["ratio"] is not None else -1e9,
+                    t["total_pnl"])
+        now, best = rows[0], max(rows, key=k)
+        held = best is not now and best["test"]["total_pnl"] >= now["test"]["total_pnl"] \
+            and best["test"]["max_dd"] <= now["test"]["max_dd"] * 1.1
+        if not any(r["train"]["trades"] >= min_train_trades for r in rows):
+            best, held = now, False
+            verdict = f"Too few trades on the older data (under {min_train_trades} for every SL) to judge. Keep the SL now."
+        elif best is now:
+            verdict = "The SL in use now did best on the older data. Keep it."
+        elif held:
+            verdict = (f"'{best['label']}' did best on the older data and also did at least as well as the SL now "
+                       f"on the last {TEST_DAYS // 30} months, with no bigger dip.")
+        else:
+            verdict = (f"'{best['label']}' did best on the older data, but not on the last {TEST_DAYS // 30} months. "
+                       f"Not proven: keep the SL now for now.")
+        out.append({"key": bkey, "label": blabel, "rows": rows, "best": rows.index(best),
+                    "proven": rows.index(best) if held else None, "verdict": verdict})
+    return {"time": swing.now_str(), "to": str(end.date()), "train_to": cut, "test_from": cut,
+            "bases": out, "notes": ["Same entries, Rs 1,000 risk sizing, 1.5% to 8% stop limits and 2x target for every SL, "
+                                    "so a wider SL means fewer shares and a farther target.",
+                                    "Stock trades only: there are no old option prices."]}
+
+
 def build_report(data, universe, sector_of, nifty) -> dict:
     prep = prepare(data, universe, sector_of, nifty)
     res = simulate(data, universe, sector_of, nifty, prep=prep)
@@ -359,8 +481,8 @@ def build_report(data, universe, sector_of, nifty) -> dict:
                       "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS}}
 
 
-def main(if_stale: bool = False, selfcheck: bool = False):
-    if if_stale and not selfcheck and OUT.exists() and time.time() - OUT.stat().st_mtime < 6 * 86400:
+def main(if_stale: bool = False, selfcheck: bool = False, slstudy: bool = False):
+    if if_stale and not selfcheck and not slstudy and OUT.exists() and time.time() - OUT.stat().st_mtime < 6 * 86400:
         try:
             same = json.loads(OUT.read_text(encoding="utf-8")).get("score_rules") == current_rules()
         except ValueError:
@@ -377,6 +499,19 @@ def main(if_stale: bool = False, selfcheck: bool = False):
     data, nifty = ds.load_all(dhan, ids, 1100)        # same cache as today's scan
     if nifty is None:
         sys.exit("Nifty data not available from Dhan.")
+    if slstudy:
+        st = sl_study(data, list(uni.Symbol), ds.SECTOR_OF, nifty)
+        SL_FILE.parent.mkdir(exist_ok=True)
+        SL_FILE.write_text(json.dumps(st, default=str, indent=1), encoding="utf-8")
+        print(f"Stop-loss test to {st['to']} (older data to {st['train_to']}, unseen after):")
+        for b in st["bases"]:
+            print(f" {b['label']}: {b['verdict']}")
+            for r in b["rows"]:
+                ex = {e["reason"]: e["trades"] for e in r["exits"]}
+                print(f"  {r['label']}: {r['trades']} trades, win {r['win_rate']}%, P&L {r['total_pnl']:,}, "
+                      f"max drawdown {r['max_dd']:,}, SL/target/time {ex.get('SL', 0)}/{ex.get('TARGET', 0)}/{ex.get('TIME', 0)}, "
+                      f"unseen P&L {r['test']['total_pnl']:,}")
+        return
     if selfcheck:
         sc = self_check(data, list(uni.Symbol), ds.SECTOR_OF, nifty)
         SELF_FILE.parent.mkdir(exist_ok=True)
@@ -404,5 +539,5 @@ def main(if_stale: bool = False, selfcheck: bool = False):
 
 if __name__ == "__main__":
     t0 = datetime.now()
-    main(if_stale="--if-stale" in sys.argv, selfcheck="--selfcheck" in sys.argv)
+    main(if_stale="--if-stale" in sys.argv, selfcheck="--selfcheck" in sys.argv, slstudy="--sl-study" in sys.argv)
     print(f"  took {(datetime.now() - t0).seconds} s")

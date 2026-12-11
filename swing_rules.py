@@ -401,10 +401,12 @@ def combine(*checks) -> dict:
 
 # ---------------------------------------------------------------- 5. trade plan
 def trade_plan(df: pd.DataFrame, entry: float | None = None, risk: float = RISK_PER_TRADE,
-               max_per_stock: float = MAX_PER_STOCK, reward_risk: float | None = None) -> dict:
+               max_per_stock: float = MAX_PER_STOCK, reward_risk: float | None = None, stop: float | None = None) -> dict:
+    """stop: give one to size the trade on another stop loss (the backtest's stop-loss test); default is
+    just under the lowest low of the last SWING_LOOKBACK bars."""
     reward_risk = REWARD_RISK if reward_risk is None else reward_risk
     entry = float(entry if entry else df.Close.iloc[-1])
-    stop = round(float(df.Low.iloc[-SWING_LOOKBACK:].min()) * (1 - STOP_BUFFER), 2)
+    stop = round(float(df.Low.iloc[-SWING_LOOKBACK:].min()) * (1 - STOP_BUFFER), 2) if stop is None else round(float(stop), 2)
     rps = entry - stop
     if rps <= 0:
         return {"ok": False, "notes": ["stop not below entry"], "entry": round(entry, 2), "stop": stop}

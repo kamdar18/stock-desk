@@ -21,6 +21,7 @@ Website 4 tab ma:
 | **Expiry ni tulna** | Darek option paper trade sathe e j strike biji expiry par pan chalave (button bandh hoy to aavta mahina ni, chalu hoy to aa mahina ni), e j niyam (premium SL, ₹3,000 target, ₹2,000 lock, stock na SL/target, expiry) sathe. Paper trading tab ma "This month vs next month expiry": baney no P&L ane kai expiry ketli vaar saari. Aa fakt tulna che, paper P&L ma ganatu nathi |
 | **Expiry button nu record** | Button dabavta pehla "pakku?" puche. Kyare chalu/bandh thayu e samay button pase dekhay. Setting `paper_settings.json` ma che, install/update ene adtu nathi. Tulna vibhag hamesha dekhay; trade na hoy to "No comparison yet" |
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
+| **Stop-loss test** | Backtest tab: e j entry par 6 SL ni sarkhamni (10 divas low = haal no SL, 5 divas low, 1/1.5/2 ATR, 50 DMA niche close). Rules now ane "best pick, 1 open" banne par. Juna data par pasand, chhella 6 mahina par chakasni. Shanivare 9 AM aapoaap, ke "Run stop-loss test now" button. Live scan ane paper trading no SL badlato nathi |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
 
 Live bhav Dhan Data API thi (market quote + option chain). **Website ane swing code koi order mukta nathi** — fakt analysis ane paper trading.

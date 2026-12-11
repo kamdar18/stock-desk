@@ -9,6 +9,7 @@ export PYTHONIOENCODING=utf-8
 {
   echo "==================== $(date '+%Y-%m-%d %H:%M') ===================="
   ./venv/bin/python swing_backtest.py --selfcheck
+  ./venv/bin/python swing_backtest.py --sl-study
   ./venv/bin/python weekly_report.py
 } >> logs/weekly.log 2>&1
 tail -n 2000 logs/weekly.log > logs/.weekly.tmp && mv logs/.weekly.tmp logs/weekly.log
