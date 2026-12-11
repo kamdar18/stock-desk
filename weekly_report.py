@@ -95,7 +95,7 @@ def main(send: bool = True):
     (OUT.parent / "weekly" / f"{rep['to']}.json").write_text(body, encoding="utf-8")
     msg = text(rep)
     print(msg)
-    if send:
+    if send and T.configured():              # Telegram is optional; the site always shows the report
         ok, err = T.send(msg)
         print("Telegram: sent" if ok else f"Telegram: {err}")
 

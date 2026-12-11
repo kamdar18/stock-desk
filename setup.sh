@@ -47,12 +47,6 @@ elif ! grep -q '^DHAN_ACCESS_TOKEN=.' /etc/stockdesk/env; then
   read -s -p "Dhan Access Token: " TOK; echo
   printf "DHAN_CLIENT_ID=%s\nDHAN_ACCESS_TOKEN=%s\nTOKEN_UPDATED=%s\n" "$CID" "$TOK" "$(date '+%Y-%m-%d %H:%M')" >> /etc/stockdesk/env
 fi
-if ! grep -q '^TELEGRAM_BOT_TOKEN=' /etc/stockdesk/env; then
-  echo "Telegram alert (SL / target / entry ane shanivar no report). Khali chhodo to pachhi /etc/stockdesk/env ma nakhi shakay."
-  read -s -p "Telegram bot token (BotFather valo): " TGT; echo
-  read -p "Telegram channel / chat id (@channel_name athva -100...): " TGC
-  printf "TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n" "$TGT" "$TGC" >> /etc/stockdesk/env
-fi
 for f in run_daily.sh run_live.sh run_weekly.sh; do
   sed -i 's/\r$//' $APP/$f
   chmod +x $APP/$f
