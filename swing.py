@@ -8,6 +8,8 @@ Needs DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in the environment (run_daily.sh read
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import statistics
 import sys
@@ -37,6 +39,29 @@ OPT_COLS = ["Date", "Contract", "Symbol", "Expiry", "Strike", "Kind", "Lot", "Lo
 
 def now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+@contextlib.contextmanager
+def ledger_lock():
+    """One writer at a time for the paper ledgers (daily scan, live alerts, the Run scan button)."""
+    f = HERE / "logs" / "ledger.lock"
+    f.parent.mkdir(exist_ok=True)
+    with open(f, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def close_option(op, i, px, why, day, stamp=None):
+    """Close one option paper row at premium px (charges on both sides). Returns its P&L."""
+    r = op.loc[i]
+    units = num(r.Lot) * num(r.Lots, 1)
+    pnl = round((px - num(r.Entry)) * units - R.OPT_COST_PCT / 100 * (px + num(r.Entry)) * units)
+    put(op, i, ["Status", "ExitDate", "Exit", "PnL", "LastPrice", "LastTime"],
+        [why, day, px, pnl, px, stamp or now_str()])
+    return pnl
 
 
 # ---------------------------------------------------------------- ledgers
@@ -78,7 +103,12 @@ def open_equity(df):
 
 
 def add_paper_entries(picks, today: str):
-    """BUY picks that fit (take=True) become OPEN paper trades; F&O ones also get 1 lot ATM call."""
+    """BUY picks that fit (take=True) become OPEN paper trades; the best-ranked F&O one also gets 1 lot ATM call."""
+    with ledger_lock():
+        return _add_paper_entries(picks, today)
+
+
+def _add_paper_entries(picks, today: str):
     eq, op = load_csv(EQ_FILE, EQ_COLS), load_csv(OPT_FILE, OPT_COLS)
     added = []
     for p in picks:
@@ -257,12 +287,23 @@ def cmd_scan():
     REPORT.parent.mkdir(exist_ok=True)
     REPORT.write_text(json.dumps(rep, default=str, ensure_ascii=False, indent=1), encoding="utf-8")
     added = add_paper_entries(picks, str(today))
+    if added:
+        try:
+            import live_alerts
+            live_alerts.notify(live_alerts.entry_messages(picks, added, load_csv(OPT_FILE, OPT_COLS), str(today)))
+        except Exception as e:                     # an alert problem never stops the scan
+            print(f"  entry alert not sent: {type(e).__name__}: {str(e)[:80]}")
     buys = [p["symbol"] for p in picks if p["verdict"] != "SKIP"]
     print(f"\nSwing scan {rep['time']}: {len(buys)} buy setups {buys}, {len(watch)} on watch. Paper added: {added or 'none'}")
 
 
 # ---------------------------------------------------------------- paper update
 def cmd_paper():
+    with ledger_lock():
+        _cmd_paper()
+
+
+def _cmd_paper():
     import os
     import dhan_screener as ds
     os.chdir(HERE)
@@ -327,8 +368,7 @@ def cmd_paper():
             except ValueError:
                 pass
             if why:
-                pnl = round((px - num(r.Entry)) * units - R.OPT_COST_PCT / 100 * (px + num(r.Entry)) * units)
-                put(op, i, ["Status", "ExitDate", "Exit", "PnL"], [why, today, px, pnl])
+                close_option(op, i, px, why, today, stamp)
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
     print(f"Swing paper updated {stamp}: equity open {int((eq.Status == 'OPEN').sum())}, "

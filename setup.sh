@@ -47,8 +47,16 @@ elif ! grep -q '^DHAN_ACCESS_TOKEN=.' /etc/stockdesk/env; then
   read -s -p "Dhan Access Token: " TOK; echo
   printf "DHAN_CLIENT_ID=%s\nDHAN_ACCESS_TOKEN=%s\nTOKEN_UPDATED=%s\n" "$CID" "$TOK" "$(date '+%Y-%m-%d %H:%M')" >> /etc/stockdesk/env
 fi
-sed -i 's/\r$//' $APP/run_daily.sh
-chmod +x $APP/run_daily.sh
+if ! grep -q '^TELEGRAM_BOT_TOKEN=' /etc/stockdesk/env; then
+  echo "Telegram alert (SL / target / entry ane shanivar no report). Khali chhodo to pachhi /etc/stockdesk/env ma nakhi shakay."
+  read -s -p "Telegram bot token (BotFather valo): " TGT; echo
+  read -p "Telegram channel / chat id (@channel_name athva -100...): " TGC
+  printf "TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n" "$TGT" "$TGC" >> /etc/stockdesk/env
+fi
+for f in run_daily.sh run_live.sh run_weekly.sh; do
+  sed -i 's/\r$//' $APP/$f
+  chmod +x $APP/$f
+done
 mkdir -p $APP/logs $APP/reports
 chown -R stock:stock $APP /etc/stockdesk
 chmod 700 /etc/stockdesk && chmod 600 /etc/stockdesk/env
@@ -72,8 +80,12 @@ systemctl daemon-reload
 systemctl enable --now stockdesk >/dev/null 2>&1
 systemctl restart stockdesk
 
-echo "== 5/6 Roj 3:45 PM aapoaap scan (Som-Shukra) =="
-echo "45 15 * * 1-5 stock $APP/run_daily.sh" > /etc/cron.d/stockdesk
+echo "== 5/6 Roj 3:45 PM scan, bajar vakhte dar 5 minute alert, shanivare 9 AM report =="
+cat > /etc/cron.d/stockdesk <<EOF
+45 15 * * 1-5 stock $APP/run_daily.sh
+*/5 9-15 * * 1-5 stock $APP/run_live.sh
+0 9 * * 6 stock $APP/run_weekly.sh
+EOF
 chmod 644 /etc/cron.d/stockdesk
 systemctl restart cron
 
