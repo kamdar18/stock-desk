@@ -519,6 +519,23 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Nifty 1 month</div><div class="v num {{ 'pos' if (sw.nifty_1m or 0)>=0 else 'neg' }}">{{ '%+.1f'|format((sw.nifty_1m or 0)*100) }}%</div><div class="s">sector must beat this</div></div>
  <div class="kpi"><div class="l">Money rules</div><div class="v num" style="font-size:19px">{{ sw.rules.risk|inr }} risk</div><div class="s">max {{ sw.rules.max_per_stock|inr }}/stock · {{ sw.rules.max_positions|int }} positions · {{ sw.rules.hold_days|int }} days</div></div>
 </div>
+<section><div class="sh"><h2>Why not this stock?</h2><p>Every Nifty 200 stock from the last scan{% if allx %} ({{ allx.time }}){% endif %}: which rule kept it out</p></div>
+<form method="get" action="/#swing" style="display:flex;gap:8px;margin-bottom:10px"><input name="why" value="{{ why_sym }}" placeholder="e.g. BHARTIARTL" style="flex:1;background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:10px;font:15px Inter,sans-serif;text-transform:uppercase"><button class="btn primary">Check</button></form>
+{% if why_sym and not allx %}<div class="why mut">The stock list appears after the next scan (3:45 PM) or "Run now".</div>
+{% elif why_sym and not why %}<div class="why mut">{{ why_sym }} is not in the Nifty 200 list the scan reads.</div>
+{% elif why %}<div class="card" style="margin-bottom:12px"><div class="top"><div><div class="sym">{{ why.symbol }}</div><div class="sec">{{ why.sector }}{% if why.close %} · close {{ why.close|inr }}{% endif %}</div></div>
+<div style="text-align:right"><span class="badge {{ 'buy' if why.taken else '' }}">{{ 'paper trade' if why.taken else 'picked, not taken' if why.stage == 'checked' else 'kept out' }}</span></div></div>
+<div class="why {{ 'pos' if why.taken else 'mut' }}" style="margin:8px 0">{% if why.stage == 'data' %}{{ why.why }}{% elif why.stage == 'setup' %}No setup today under the rules in use ({{ allx.setup }}).{% elif why.stage == 'sector' %}Setup is there, but its sector was weaker than Nifty: {{ why.sector_note }}{% else %}{{ why.verdict }}: {{ why.why }}{% if why.score_note %} · {{ why.score_note }}{% endif %}{% if why.option %} · {{ why.option }}{% endif %}{% endif %}</div>
+{% if why.stage != 'data' %}<div class="checks">
+<div class="ck"><span class="chip {{ 'ok' if why.pullback.status == 'PASS' else 'no' }}">Pullback setup</span><span class="mut">{{ why.pullback.notes|join(' · ') }}</span></div>
+<div class="ck"><span class="chip {{ 'ok' if why.breakout.status == 'PASS' else 'no' }}">Breakout setup</span><span class="mut">{{ why.breakout.notes|join(' · ') }}{% if allx.setup == 'pullback' %} (not traded under the rules in use){% endif %}</span></div>
+{% if why.sector_note %}<div class="ck"><span class="chip {{ 'no' if why.sector_status == 'FAIL' else 'ok' if why.sector_status == 'PASS' else 'unk' }}">Sector</span><span class="mut">{{ why.sector_note }}</span></div>{% endif %}
+<div class="ck"><span class="chip {{ 'unk' if why.rs_1m is none else 'ok' if why.rs_1m > 0 else 'no' }}">vs Nifty</span><span class="mut">1 month {{ '%+.1f'|format(why.rs_1m) if why.rs_1m is not none else '–' }}% · 3 months {{ '%+.1f'|format(why.rs_3m) if why.rs_3m is not none else '–' }}%</span></div>
+{% if why.score %}<div class="ck"><span class="chip {{ 'ok' if why.score.ok and why.score.score >= min_score else 'no' }}">Pick score {{ why.score.score }}/100</span><span class="mut">cut {{ min_score|int }}{% if why.score.why %} · {{ why.score.why }}{% endif %}</span></div>
+{% elif why.plan and why.plan.notes %}<div class="ck"><span class="chip no">Trade plan</span><span class="mut">{{ why.plan.notes|join(' · ') }}</span></div>{% endif %}
+</div>{% endif %}</div>{% endif %}
+{% if brk_today %}<div class="why mut" style="margin-bottom:12px"><b>Breakout today</b>{% if allx.setup == 'pullback' %} (shown only, not traded under the rules in use){% endif %}: {% for e in brk_today %}<a href="/?why={{ e.symbol }}#swing">{{ e.symbol }}</a>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+</section>
 <section><div class="sh"><h2>Buy setups<span class="count">{{ sb|length }}</span></h2><p>Above 50 &amp; 200 DMA · pullback to 20 EMA · bullish candle · sector beats Nifty · news, events, company checked</p></div>
 {% if sb %}<div class="cards">{% for p in sb %}
  <div class="card {{ 'buy' if p.verdict=='BUY' else '' }}"><div class="top"><div><div class="sym">{{ p.symbol }}</div><div class="sec">{{ p.sector }}</div></div>
@@ -640,16 +657,21 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% if bt.compare %}<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Before / after (same history)</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Profit factor</th><th class="r">P&amp;L</th><th class="r">Max drawdown</th></tr></thead><tbody>
 {% for c in bt.compare %}<tr><td><b>{{ c.label }}</b></td><td data-l="Trades" class="r num">{{ c.trades }}</td><td data-l="Win rate" class="r num">{{ c.win_rate if c.win_rate is not none else '–' }}%</td><td data-l="Profit factor" class="r num">{{ c.profit_factor if c.profit_factor is not none else '–' }}</td><td data-l="P&amp;L" class="r num {{ 'pos' if c.total_pnl>=0 else 'neg' }}">{{ c.total_pnl|inr }}</td><td data-l="Max drawdown" class="r num neg">{{ c.max_dd|inr }}</td></tr>{% endfor %}
 </tbody></table><div class="dim" style="font-size:11.5px;padding:6px 2px">Stock trades only: there are no old option prices, so the option SL, target and profit lock are not in this test.</div></div>{% endif %}
+{% if bt.exits %}<div class="sh" style="margin-top:4px"><h2>How the trades ended</h2><p>Rules in use, whole history</p></div>
+<div class="tbl" style="margin-bottom:8px"><table><thead><tr><th>Exit</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Avg P&amp;L</th><th class="r">Total P&amp;L</th></tr></thead><tbody>
+{% for e in bt.exits %}<tr><td><b>{{ e.label }}</b></td><td data-l="Trades" class="r num">{{ e.trades }} ({{ e.share }}%)</td><td data-l="Win rate" class="r num">{{ e.win_rate }}%</td><td data-l="Avg P&amp;L" class="r num {{ 'pos' if e.avg_pnl>=0 else 'neg' }}">{{ e.avg_pnl|inr }}</td><td data-l="Total P&amp;L" class="r num {{ 'pos' if e.total_pnl>=0 else 'neg' }}">{{ e.total_pnl|inr }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if bt.findings %}<div class="why mut" style="margin-bottom:12px">{% for n in bt.findings %}<div>{{ n }}</div>{% endfor %}</div>{% endif %}{% endif %}
 {% if sc and sc.rows %}<div class="sh" style="margin-top:4px"><h2>Weekly self-check</h2><p>Each rule set is chosen on the older data (to {{ sc.train_to }}) and judged on {{ sc.test_from }} to {{ sc.test_to }}, months it was not chosen on · run {{ sc.time }}</p></div>
 <div class="why {{ 'pos' if sc.suggest is not none else 'mut' }}" style="margin-bottom:8px">{{ sc.verdict }}</div>
 <div class="tbl" style="margin-bottom:8px"><table><thead><tr><th>Rule set</th><th class="r">Older: trades · PF · P&amp;L</th><th class="r">Unseen: trades · PF · P&amp;L</th><th class="r">Unseen drawdown</th><th></th></tr></thead><tbody>
-{% for r in sc.rows %}<tr><td><b>{{ r.label }}</b>{% if loop.index0 == sc.suggest %} <span class="badge buy">suggested</span>{% endif %}<div class="dim" style="font-size:11.5px">score {{ r.rules.min_score|int }} · {{ r.rules.hold_days }} days · {{ r.rules.reward_risk }}R · room {{ r.rules.min_rr }}R · Nifty filter {{ 'on' if r.rules.nifty_filter else 'off' }}</div></td>
+{% for r in sc.rows %}<tr><td><b>{{ r.label }}</b>{% if loop.index0 == sc.suggest %} <span class="badge buy">suggested</span>{% endif %}<div class="dim" style="font-size:11.5px">score {{ r.rules.min_score|int }} · {{ r.rules.hold_days }} days · {{ r.rules.reward_risk }}R · room {{ r.rules.min_rr }}R · Nifty filter {{ 'on' if r.rules.nifty_filter else 'off' }} · {{ r.rules.setup or 'pullback' }} setup</div></td>
 <td data-l="Older" class="r num">{{ r.train.trades }} · {{ r.train.profit_factor if r.train.profit_factor is not none else '–' }} · <span class="{{ 'pos' if r.train.total_pnl>=0 else 'neg' }}">{{ r.train.total_pnl|inr }}</span></td>
 <td data-l="Unseen" class="r num">{{ r.test.trades }} · {{ r.test.profit_factor if r.test.profit_factor is not none else '–' }} · <span class="{{ 'pos' if r.test.total_pnl>=0 else 'neg' }}">{{ r.test.total_pnl|inr }}</span></td>
 <td data-l="Unseen drawdown" class="r num neg">{{ r.test.max_dd|inr }}</td>
 <td>{% if loop.index0 > 0 %}<form method="post" action="/rules/use"><input type="hidden" name="i" value="{{ loop.index0 }}"><button class="btn {{ 'primary' if loop.index0 == sc.suggest else '' }}">Use</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
-<div class="why mut" style="margin-bottom:12px">Rules in use: {% if rules_ov %}<b>{{ rules_ov.label }}</b>, approved {{ rules_ov.approved_at }}{% else %}default{% endif %} · pick score cut {{ min_score|int }} · max {{ max_new|int }} new a day · room to resistance {{ min_rr }}R · {{ hold_days }} days · Nifty filter {{ 'on' if nifty_filter else 'off' }}. Changes start with the next scan.
+<div class="why mut" style="margin-bottom:12px">Rules in use: {% if rules_ov %}<b>{{ rules_ov.label }}</b>, approved {{ rules_ov.approved_at }}{% else %}default{% endif %} · pick score cut {{ min_score|int }} · max {{ max_new|int }} new a day · room to resistance {{ min_rr }}R · {{ hold_days }} days · Nifty filter {{ 'on' if nifty_filter else 'off' }} · {{ setup }} setup. Changes start with the next scan.
 {% if rules_ov %}<form method="post" action="/rules/default" style="margin-top:6px"><button class="btn">Back to default rules</button></form>{% endif %}</div>
 {% if bt.path %}<div class="card" style="margin-bottom:12px"><div class="meta" style="margin-bottom:6px">Account value · low {{ bt.lo|inr }} · high {{ bt.hi|inr }}</div>
 <svg viewBox="0 0 600 150" preserveAspectRatio="none" style="width:100%;height:150px;display:block">{% if bt.base_y is not none %}<line x1="0" x2="600" y1="{{ bt.base_y }}" y2="{{ bt.base_y }}" stroke="#5d6a83" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke"/>{% endif %}
@@ -851,6 +873,10 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 def home():
     R.reload_overrides()
     paper, psum, acct = paper_table()
+    allx = load_json("swing_all.json") or None
+    stocks = (allx or {}).get("stocks", {})
+    why_sym = "".join(ch for ch in request.args.get("why", "").upper() if ch.isalnum() or ch in "&-")[:20]
+    brk_today = [e for e in stocks.values() if (e.get("breakout") or {}).get("status") == "PASS"][:20]
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
@@ -858,7 +884,8 @@ def home():
                                   trail_start=R.TRAIL_START, opt_target=R.OPT_TARGET, opt_sl_pct=R.OPT_SL_PCT,
                                   min_score=R.MIN_SCORE, max_new=R.MAX_NEW_PER_DAY, min_rr=R.MIN_RR_RESIST,
                                   nifty_filter=R.NIFTY_FILTER, rules_ov=R.override_info(), sc=load_json("selfcheck.json"),
-                                  guard=load_json("paper_guard.json"))
+                                  guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
+                                  why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today)
 
 
 @app.post("/rules/use")

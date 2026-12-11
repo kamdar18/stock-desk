@@ -312,7 +312,7 @@ def test_backtest_quality_variants():
     down["Close"] = [200.0 - i * 0.1 for i in range(len(down))]           # Nifty always under its 50 DMA
     assert B.simulate(data, list(data), sector_of, down, nifty_filter=True)["trades"] == []
     cmp = B.build_report(data, list(data), sector_of, nifty)["compare"]
-    assert [c["key"] for c in cmp] == ["old", "score", "nifty", "best"] and cmp[0]["trades"] >= cmp[1]["trades"] >= cmp[3]["trades"]
+    assert [c["key"] for c in cmp] == ["old", "score", "nifty", "best", "breakout", "both"] and cmp[0]["trades"] >= cmp[1]["trades"] >= cmp[3]["trades"]
 
 
 # ---------------------------------------------------------------- pick score, self-check, safety stop
@@ -357,7 +357,7 @@ def test_self_check_judges_on_unseen_months():
     nifty = random_stock(99)
     nifty["Close"] = 100.0
     sc = B.self_check(data, list(data), sector_of, nifty, min_train_trades=1)
-    assert len(sc["rows"]) == 7 and sc["rows"][0]["label"] == "Rules now"
+    assert len(sc["rows"]) == 9 and sc["rows"][0]["label"] == "Rules now" and sc["rows"][-1]["rules"]["setup"] == "both"
     for r in sc["rows"]:
         assert r["train"]["trades"] >= 0 and r["test"]["trades"] >= 0
     assert sc["test_from"] > str(nifty.index[0].date()) and sc["verdict"]
@@ -395,3 +395,71 @@ def test_settings_read_from_env_file(tmp_path, monkeypatch):
     monkeypatch.setenv("SWING_MIN_SCORE", "55")                          # process env wins
     assert R._env_num("SWING_MIN_SCORE", 60.0) == 55.0
     assert R._file_settings(str(tmp_path / "missing")) == {}
+
+
+def breakout_stock(n=260):
+    """Steady uptrend, 25 quiet days, then a close above the range on 2.5x volume."""
+    idx = pd.bdate_range("2025-01-01", periods=n)
+    c = np.r_[np.linspace(100, 150, n - 26), np.full(25, 150.0) + np.sin(np.arange(25)) * 1.5, [155.5]]
+    o = np.r_[c[:-1], 152.0]
+    h, lo = np.maximum(o, c) + 0.5, np.minimum(o, c) - 0.5
+    v = np.r_[np.full(n - 1, 1e5), 2.5e5]
+    return pd.DataFrame({"Open": o, "High": h, "Low": lo, "Close": c, "Volume": v}, index=idx)
+
+
+def test_breakout_check_and_setup_switch():
+    df = breakout_stock()
+    b = R.breakout_check(df)
+    assert b["status"] == R.PASS, b["notes"]
+    quiet = df.copy()
+    quiet.loc[quiet.index[-1], "Volume"] = 1.1e5
+    assert "volume" in R.breakout_check(quiet)["fails"]
+    used, pull, brk = R.setup_check(df, "pullback")
+    assert used is pull and pull["setup"] == "pullback"
+    x = R.setup_check(df, "breakout")
+    assert x[0] is x[2] and x[0]["status"] == R.PASS
+    assert R.setup_check(df, "both")[0]["status"] == R.PASS
+    assert bool(B.breakout_signals(df).iloc[-1])
+
+
+@pytest.mark.parametrize("seed", [4, 5, 6])
+def test_vector_breakout_matches_check(seed):
+    df = random_stock(seed)
+    df["Volume"] = np.random.default_rng(seed).lognormal(11.5, 0.5, len(df))
+    sig = B.breakout_signals(df)
+    for t in range(215, len(df)):
+        want = R.breakout_check(df.iloc[:t + 1])["status"] == R.PASS
+        assert bool(sig.iloc[t]) == want, (seed, t)
+
+
+def test_exit_breakdown_and_findings():
+    tr = [{"reason": "SL", "pnl": -1000}] * 6 + [{"reason": "TARGET", "pnl": 2000}] * 2 + [{"reason": "TIME", "pnl": 150}] * 2
+    rows = B.by_reason(tr)
+    assert rows[0]["reason"] == "SL" and rows[0]["share"] == 60 and rows[0]["total_pnl"] == -6000
+    assert {r["label"] for r in rows} == {"Stop loss", "Target", "Time (held to the day limit)"}
+    notes = B.exit_findings(rows, {"win_rate": 40.0})
+    assert any("60% of trades end at the stop loss" in n for n in notes)
+    assert any("Only 20% reach" in n for n in notes) and any("33% needed" in n for n in notes)
+
+
+def test_setup_override_and_backtest_setups(tmp_path):
+    p = str(tmp_path / "r.json")
+    R.save_overrides({"setup": "both", "min_score": 60.0}, "Pullback or breakout setup", p)
+    try:
+        assert R.SETUP == "both"
+        (tmp_path / "bad.json").write_text('{"rules": {"SETUP": "anything"}}')
+        R.clear_overrides(p)
+        R.apply_overrides(str(tmp_path / "bad.json"))
+        assert R.SETUP == "pullback"
+    finally:
+        R.clear_overrides(p)
+    data = {f"S{i}": random_stock(i) for i in range(6)}
+    for i, df in enumerate(data.values()):
+        df["Volume"] = np.random.default_rng(i).lognormal(11.5, 0.6, len(df))
+    sector_of = {s: ("IT" if i % 2 else "Auto") for i, s in enumerate(data)}
+    nifty = random_stock(99)
+    prep = B.prepare(data, list(data), sector_of, nifty)
+    both = B.simulate(data, list(data), sector_of, nifty, prep=prep, setup="both", min_score=None)
+    brk = B.simulate(data, list(data), sector_of, nifty, prep=prep, setup="breakout", min_score=None)
+    assert all(t["setup"] == "breakout" for t in brk["trades"])
+    assert {t["setup"] for t in both["trades"]} <= {"pullback", "breakout"}

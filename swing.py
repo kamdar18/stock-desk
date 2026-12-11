@@ -279,6 +279,36 @@ def options_for(dd: DhanData, sym, sec_id, lot, plan, today):
         return {"fno": True, "lot": lot, "error": str(e)[:150]}
 
 
+ALL_FILE = HERE / "reports" / "swing_all.json"
+
+
+def diagnose(sym, ind, df, nifty, pull, brk, sec, trend, breadth) -> dict:
+    """Why a stock is or isn't a pick today: both setups, sector, the pick score and resistance room."""
+    plan = R.trade_plan(df)
+    edge = (sec["sector_ret"] - sec["nifty_ret"]) if sec and sec.get("sector_ret") is not None \
+        and sec.get("nifty_ret") is not None else None
+    try:
+        f = R.features(df, nifty.Close).iloc[-1]
+        sc = R.pick_score(f, plan, edge, None, trend["above"], breadth) if plan.get("ok") else None
+        r1 = None if pd.isna(f.get("rs1")) else round(float(f["rs1"]) * 100, 1)
+        r3 = None if pd.isna(f.get("rs3")) else round(float(f["rs3"]) * 100, 1)
+    except Exception:
+        sc, r1, r3 = None, None, None
+    pas = pull["status"] == R.PASS or (brk["status"] == R.PASS and R.SETUP in ("breakout", "both"))
+    stage = "sector" if pas and sec and sec["status"] == R.FAIL else "setup" if not pas else "checked"
+    why = ("pullback: " + "; ".join(n for n in pull["notes"] if n)) if not pas else \
+        (sec["notes"][0] if stage == "sector" else "")
+    return {"symbol": sym, "sector": ind, "stage": stage, "why": why, "close": pull.get("close"),
+            "pullback": {"status": pull["status"], "fails": pull.get("fails", []), "notes": pull.get("notes", [])},
+            "breakout": {"status": brk["status"], "fails": brk.get("fails", []), "notes": brk.get("notes", [])},
+            "sector_note": (sec or {}).get("notes", [""])[0] if sec else "",
+            "sector_status": (sec or {}).get("status"),
+            "rs_1m": r1, "rs_3m": r3,
+            "plan": {k: plan.get(k) for k in ("ok", "entry", "stop", "target", "risk_pct", "notes")},
+            "score": None if sc is None else {"score": sc["score"], "ok": sc["ok"], "why": sc["why"],
+                                              "rr_resist": sc.get("rr_resist")}}
+
+
 def cmd_scan():
     import dhan_screener as ds        # uses the same Dhan connection + daily candle cache as the G2 scan
     import swing_data as SD
@@ -321,13 +351,15 @@ def cmd_scan():
                 if len(v) >= 3 else {"status": R.UNKNOWN, "notes": [f"not enough peers for {ind}"]}
         return sec_cache[ind]
 
-    picks, watch = [], []
+    picks, watch, every = [], [], {}
     for s in uni.Symbol:
         df = data.get(s)
         if df is None or len(df) < 230:
+            every[s] = {"symbol": s, "stage": "data", "why": "not enough daily price history from Dhan"}
             continue
         ind = ds.SECTOR_OF.get(s) or uni_ind.get(s, "")
-        chart = R.chart_check(df)
+        chart, pull, brk = R.setup_check(df)
+        every[s] = diagnose(s, ind, df, nifty, pull, brk, sector_for(ind) if ind else None, trend, breadth)
         if chart["status"] != R.PASS:
             if chart.get("fails") == ["candle"]:
                 sec = sector_for(ind)
@@ -353,7 +385,8 @@ def cmd_scan():
         v, why = R.verdict(chart, sec, news, events, company, plan)
         edge = (sec["sector_ret"] - sec["nifty_ret"]) if sec.get("sector_ret") is not None and sec.get("nifty_ret") is not None else None
         score = R.pick_score(R.features(df, nifty.Close).iloc[-1], plan, edge, prof["status"], trend["above"], breadth)
-        picks.append({"symbol": s, "company": names.get(s, s), "sector": ind, "verdict": v, "why": why,
+        every[s].update({"stage": "checked", "verdict": v, "why": why})
+        picks.append({"symbol": s, "company": names.get(s, s), "sector": ind, "verdict": v, "why": why, "setup": chart.get("setup"),
                       "chart": chart, "sector_check": sec, "news": news, "events": events, "company_check": company,
                       "all_pass": strict, "score": score,
                       "plan": plan, "sec_id": ids.get(s)})
@@ -390,8 +423,18 @@ def cmd_scan():
                                            "max_positions": R.MAX_POSITIONS, "hold_days": R.HOLD_DAYS,
                                            "opt_min_days": R.OPT_MIN_DAYS},
            "picks": picks, "watch": watch[:25]}
+    rep["setup"] = R.SETUP
+    for p in picks:                                   # final word for the "why not" lookup
+        e = every.get(p["symbol"], {})
+        e["taken"] = bool(p.get("take"))
+        e["score_note"] = p.get("score_note", "")
+        e["option"] = ("option pick" if p["symbol"] == o_sym else
+                       "no F&O" if not (p.get("options") or {}).get("fno", True) else "")
     REPORT.parent.mkdir(exist_ok=True)
     REPORT.write_text(json.dumps(rep, default=str, ensure_ascii=False, indent=1), encoding="utf-8")
+    ALL_FILE.write_text(json.dumps({"time": rep["time"], "data_date": rep["data_date"], "setup": R.SETUP,
+                                    "option_note": o_note, "stocks": every}, default=str, ensure_ascii=False),
+                        encoding="utf-8")
     added = add_paper_entries(picks, str(today), trend["above"])
     if added:
         try:
