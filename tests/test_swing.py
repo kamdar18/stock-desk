@@ -204,3 +204,40 @@ def test_add_paper_entries_equity_and_option(tmp_path, monkeypatch):
     o = pd.read_csv(tmp_path / "o.csv")
     assert len(e) == 1 and e.Status[0] == "OPEN" and e.Qty[0] == 22
     assert len(o) == 1 and o.Strike[0] == 1130 and o.SecurityId[0] == 222 and o.Cost[0] == round(23.35 * 750)
+
+
+# ---------------------------------------------------------------- one option at a time
+def test_only_top_ranked_pick_gets_an_option(tmp_path, monkeypatch):
+    import swing
+    monkeypatch.setattr(swing, "EQ_FILE", tmp_path / "e.csv")
+    monkeypatch.setattr(swing, "OPT_FILE", tmp_path / "o.csv")
+    monkeypatch.setattr(swing, "REPORT", tmp_path / "none.json")
+    plan = {"entry": 1131, "stop": 1109, "target": 1175, "qty": 22, "capital": 24882}
+    calls = R.call_rows(CHAIN, 1131, 750, plan)
+    opt = {"fno": True, "expiry": "2026-12-29", "calls": calls}
+    picks = [{"symbol": s, "take": True, "why": "ok", "plan": plan, "options": opt} for s in ("AAA", "BBB", "CCC")]
+    assert swing.add_paper_entries(picks, "2026-12-11") == ["AAA", "BBB", "CCC"]
+    o = pd.read_csv(tmp_path / "o.csv")
+    assert list(o.Symbol) == ["AAA"] and list(o.Status) == ["OPEN"]
+
+
+def test_extra_open_options_are_cancelled_keeping_best_rank():
+    import swing
+    op = pd.DataFrame(columns=swing.OPT_COLS)
+    for s, e in (("AUROPHARMA", "60"), ("NYKAA", "9"), ("EICHERMOT", "250"), ("HEROMOTOCO", "150")):
+        swing.new_row(op, {"Date": "2026-12-11", "Symbol": s, "Entry": e, "Status": "OPEN", "PnL": "-50"})
+    rank = {"NYKAA": 0, "AUROPHARMA": 1, "EICHERMOT": 2, "HEROMOTOCO": 3}
+    gone = swing.enforce_option_limit(op, rank)
+    assert sorted(gone) == ["AUROPHARMA", "EICHERMOT", "HEROMOTOCO"]
+    assert list(op[op.Status == "OPEN"].Symbol) == ["NYKAA"]
+    c = op[op.Status == "CANCELLED"]
+    assert (c.PnL == "0").all() and (c.Exit == c.Entry).all()
+    assert swing.enforce_option_limit(op, rank) == []                # second run changes nothing
+
+
+def test_older_open_option_is_kept_over_new_better_rank():
+    import swing
+    op = pd.DataFrame(columns=swing.OPT_COLS)
+    swing.new_row(op, {"Date": "2026-12-01", "Symbol": "OLD", "Entry": "10", "Status": "OPEN"})
+    swing.new_row(op, {"Date": "2026-12-11", "Symbol": "NEW", "Entry": "10", "Status": "OPEN"})
+    assert swing.enforce_option_limit(op, {"NEW": 0, "OLD": 5}) == ["NEW"]

@@ -256,7 +256,7 @@ def swing_paper():
                 r["SecurityId"] = str(r.get("SecurityId", "")).split(".")[0]
                 r["units"] = _f(r.get("Lot")) * (_f(r.get("Lots")) or 1)
         rows.sort(key=lambda r: (not r["open"], r.get("Date", "")), reverse=False)
-        closed = [r for r in rows if not r["open"]]
+        closed = [r for r in rows if not r["open"] and r.get("Status") != "CANCELLED"]
         wins = [r["pnl"] for r in closed if r["pnl"] > 0]
         loss = [-r["pnl"] for r in closed if r["pnl"] <= 0]
         used = sum(_f(r.get("Entry")) * _f(r.get("Qty")) if name == "eq" else _f(r.get("Cost")) for r in rows if r["open"])
@@ -449,7 +449,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .tab{display:none}.tab.on{display:block}
 .checks{margin-top:10px;display:grid;gap:5px;font-size:12px}.ck{display:flex;gap:8px;align-items:baseline}.ck .chip{flex:0 0 auto}
 .chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
-.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}
+.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}
 .dists{display:block;font-size:11.5px;margin-top:2px}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
@@ -538,6 +538,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  {% elif o.fno %}<div class="why warn">Option chain not read: {{ o.error or 'no data' }}</div>
  {% else %}<div class="why mut">No stock options on NSE for this stock — equity only.</div>{% endif %}
 </div>{% endfor %}
+<div class="why mut" style="margin-bottom:8px"><b>Options paper rules:</b> only {{ max_opts }} option trade open at a time, the top-ranked setup above (1 lot ATM call) · it closes when its stock hits the stock SL or target, after {{ hold_days }} days, or the day before expiry, checked at the daily scan.</div>
 <p class="dim" style="font-size:12px">* Rough estimate: delta × (entry − SL) × lot, ignores time decay and IV change. Options can lose the full premium.</p>
 {% else %}<div class="empty">No buy setup today, so no options to show.</div>{% endif %}
 </section>
@@ -563,7 +564,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </section>
 
 {% set o = sp.op %}
-<section><div class="sh"><h2>Paper · Equity options</h2><p>1 lot ATM call for each F&amp;O stock that enters the equity ledger · exits with the stock (SL / target / time) or the day before expiry · separate P&amp;L</p></div>
+<section><div class="sh"><h2>Paper · Equity options</h2><p>Only {{ max_opts }} open at a time: 1 lot ATM call on the top-ranked F&amp;O stock that enters the equity ledger · closes when that stock hits its SL or target, at {{ hold_days }} days, or the day before expiry · separate P&amp;L</p></div>
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Premium paid (open)</div><div class="v num">{{ o.used|round|int|inr }}</div><div class="s">{{ o.open }} open · this is the max loss</div></div>
  <div class="kpi"><div class="l">Open P&amp;L</div><div class="v num {{ 'pos' if o.open_pnl>=0 else 'neg' }}" id="opOpenPnl">{{ o.open_pnl|round|int|inr }}</div><div class="s">live premium</div></div>
@@ -764,7 +765,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 def home():
     paper, psum, acct = paper_table()
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
-                                  sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS))
+                                  sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
+                                  max_opts=int(R.MAX_OPEN_OPTIONS))
 
 
 @app.post("/run")

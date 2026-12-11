@@ -60,3 +60,30 @@ def test_scan_then_paper(monkeypatch, tmp_path):
     swing.cmd_paper()
     op = pd.read_csv(tmp_path / "paper_options.csv")
     assert op.LastPrice[0] == 30.0 and op.PnL[0] == round((30.0 - 23.35) * 750)
+
+
+def _paper_case(monkeypatch, tmp_path, low):
+    fake_modules(monkeypatch, tmp_path)
+    bars = pd.DataFrame({"Open": [1130.0], "High": [1140.0], "Low": [low], "Close": [1135.0]},
+                        index=pd.to_datetime(["2026-12-14"]))
+    sys.modules["dhan_screener"].candles = lambda dhan, sid, days=90: bars
+    eq = pd.DataFrame(columns=swing.EQ_COLS)
+    swing.new_row(eq, {"Date": "2026-11-02", "Symbol": "SBIN", "Entry": "1000", "SL": "980", "Target": "1040",
+                       "Qty": "10", "Status": "SL"})                     # an older, already closed SBIN trade
+    swing.new_row(eq, {"Date": "2026-12-11", "Symbol": "SBIN", "Entry": "1131", "SL": "1109", "Target": "1175",
+                       "Qty": "22", "Status": "OPEN"})
+    op = pd.DataFrame(columns=swing.OPT_COLS)
+    swing.new_row(op, {"Date": "2026-12-11", "Symbol": "SBIN", "Expiry": "2026-12-29", "Lot": "750", "Lots": "1",
+                       "SecurityId": "222", "Entry": "23.35", "Status": "OPEN"})
+    swing.save_csv(eq, swing.EQ_FILE)
+    swing.save_csv(op, swing.OPT_FILE)
+    swing.cmd_paper()
+    return pd.read_csv(swing.OPT_FILE).Status[0]
+
+
+def test_option_stays_open_while_its_stock_trade_is_open(monkeypatch, tmp_path):
+    assert _paper_case(monkeypatch, tmp_path, low=1120.0) == "OPEN"     # old closed SBIN row must not close it
+
+
+def test_option_closes_when_its_stock_hits_sl(monkeypatch, tmp_path):
+    assert _paper_case(monkeypatch, tmp_path, low=1100.0) == "SL"

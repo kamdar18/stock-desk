@@ -95,7 +95,8 @@ def add_paper_entries(picks, today: str):
         added.append(s)
         opt = p.get("options") or {}
         atm = next((r for r in opt.get("calls", []) if r["kind"] == "ATM"), None)
-        if atm and not ((op.Status == "OPEN") & (op.Symbol == s)).any():
+        if atm and (op.Status == "OPEN").sum() < R.MAX_OPEN_OPTIONS \
+                and not ((op.Status == "OPEN") & (op.Symbol == s)).any():   # picks come best-ranked first
             new_row(op, {"Date": today, "Contract": f"{s} {atm['strike']:g} CE {opt['expiry']}", "Symbol": s,
                                "Expiry": opt["expiry"], "Strike": atm["strike"], "Kind": "ATM", "Lot": atm["lot"],
                                "Lots": 1, "SecurityId": atm.get("security_id") or "", "Entry": atm["premium"],
@@ -103,9 +104,36 @@ def add_paper_entries(picks, today: str):
                                "UnderlyingTarget": plan["target"], "Status": "OPEN", "ExitDate": "", "Exit": "",
                                "PnL": 0, "LastPrice": atm["premium"], "LastTime": now_str(),
                                "Note": f"1 lot = {atm['x_risk']}x the Rs {R.RISK_PER_TRADE:,.0f} risk rule"})
+    enforce_option_limit(op, report_rank())
     save_csv(eq, EQ_FILE)
     save_csv(op, OPT_FILE)
     return added
+
+
+def report_rank():
+    """Symbol -> rank in the latest swing report (0 = best). Empty if there is no report."""
+    try:
+        picks = json.loads(REPORT.read_text(encoding="utf-8")).get("picks", [])
+    except (OSError, ValueError):
+        return {}
+    return {p.get("symbol"): i for i, p in enumerate(picks)}
+
+
+def enforce_option_limit(op, rank):
+    """One-option-at-a-time rule. If more options are OPEN than allowed, keep the oldest, then the
+    best-ranked, and mark the rest CANCELLED at their entry premium with 0 P&L (they never counted).
+    Returns the cancelled symbols."""
+    oo = op[op.Status == "OPEN"]
+    if len(oo) <= R.MAX_OPEN_OPTIONS:
+        return []
+    order = sorted(oo.index, key=lambda i: (str(op.at[i, "Date"]), rank.get(op.at[i, "Symbol"], 999), i))
+    gone = []
+    for i in order[int(R.MAX_OPEN_OPTIONS):]:
+        put(op, i, ["Status", "ExitDate", "Exit", "PnL", "LastPrice", "Note"],
+            ["CANCELLED", op.at[i, "Date"], op.at[i, "Entry"], 0, op.at[i, "Entry"],
+             f"cancelled by the one-option-at-a-time rule (max {int(R.MAX_OPEN_OPTIONS)} open)"])
+        gone.append(op.at[i, "Symbol"])
+    return gone
 
 
 # ---------------------------------------------------------------- scan
@@ -271,7 +299,11 @@ def cmd_paper():
             put(eq, i, ["PnL"], [round((last - num(r.Entry)) * num(r.Qty))])
         time.sleep(0.3)
 
-    closed = {r.Symbol: r.Status for r in eq.itertuples() if r.Status in ("SL", "TARGET", "TIME")}
+    gone = enforce_option_limit(op, report_rank())
+    if gone:
+        print(f"  options cancelled by the one-at-a-time rule: {gone}")
+    # an option closes together with the stock trade it was opened with (same stock, same entry date)
+    closed = {(r.Symbol, str(r.Date)): r.Status for r in eq.itertuples() if r.Status in ("SL", "TARGET", "TIME")}
     oo = op[op.Status == "OPEN"]
     if len(oo):
         q = {}
@@ -282,11 +314,13 @@ def cmd_paper():
         today = date.today()
         for i, r in oo.iterrows():
             px = (q.get(("NSE_FNO", str(r.SecurityId).split(".")[0])) or {}).get("ltp")
+            why = closed.get((r.Symbol, str(r.Date)))
             if px is None:
-                continue
+                if not why:
+                    continue
+                px = num(r.LastPrice, num(r.Entry))      # stock leg closed but no live premium: last known one
             units = num(r.Lot) * num(r.Lots, 1)
             put(op, i, ["LastPrice", "LastTime", "PnL"], [px, stamp, round((px - num(r.Entry)) * units)])
-            why = closed.get(r.Symbol)
             try:
                 if not why and date.fromisoformat(str(r.Expiry)[:10]) - today <= timedelta(days=1):
                     why = "EXPIRY"
