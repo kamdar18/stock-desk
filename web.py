@@ -393,6 +393,57 @@ def api_stocklist():
                          frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table")
 
 
+def _replay_args(src):
+    import replay as RP
+    day, hhmm = (src.get("date") or "")[:10], (src.get("time") or "").replace(":", "")[:4]
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+        RP.slot_of(hhmm)
+    except ValueError:
+        return RP, None, None
+    return RP, day, hhmm
+
+
+def _replay_state(RP, day, hhmm):
+    f = RP.out_file(day, hhmm) if day else None
+    if f is not None and f.exists():
+        try:
+            return {"status": "ready", **json.loads(f.read_text(encoding="utf-8"))}
+        except (OSError, ValueError):
+            pass
+    lock = RP.LOCK
+    if lock.exists() and time.time() - lock.stat().st_mtime < 900:
+        return {"status": "running", "what": lock.read_text(encoding="utf-8")[:40]}
+    lo, hi = RP.cache_range()
+    return {"status": "missing" if day else "idle", "from": lo, "to": hi}
+
+
+@app.get("/api/replay")
+def api_replay():
+    """Replay tab: a saved replay of a past date (replay.py), or whether one is being made. No Dhan call."""
+    RP, day, hhmm = _replay_args(request.args)
+    return _replay_state(RP, day, hhmm)
+
+
+@app.post("/api/replay")
+def api_replay_make():
+    """Start replay.py for a date and time in the background (one at a time). Reads saved candles only."""
+    import sys
+    RP, day, hhmm = _replay_args(request.get_json(silent=True) or request.form)
+    if not day:
+        return {"status": "error", "error": "Pick a date and a time between 09:30 and 15:30."}, 400
+    st = _replay_state(RP, day, hhmm)
+    if st["status"] in ("ready", "running"):
+        return st
+    (APP_DIR / "logs").mkdir(exist_ok=True)
+    RP.OUT_DIR.mkdir(parents=True, exist_ok=True)
+    RP.LOCK.write_text(f"{day} {hhmm}", encoding="utf-8")
+    with open(APP_DIR / "logs" / "replay.log", "a") as log:
+        subprocess.Popen([sys.executable, str(APP_DIR / "replay.py"), day, hhmm], cwd=APP_DIR,
+                         stdout=log, stderr=log, start_new_session=True)
+    return {"status": "running", "what": f"{day} {hhmm}"}
+
+
 @app.get("/api/status")
 def api_status():
     f = APP_DIR / "reports" / "latest.json"
@@ -578,7 +629,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -736,6 +787,19 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No options paper trades yet.</div>{% endif %}
 </section>
+</div>
+
+<div class="tab" id="tab-replay">
+<div class="sh"><h2>Replay a date</h2><p>What the Stock list would have shown at a time on a past day, and how each stock moved after</p></div>
+<div class="slctl">
+ <input type="date" id="rpDate" aria-label="Date">
+ <select id="rpTime" aria-label="Time"></select>
+ <button type="button" class="btn" id="rpGo">Show</button>
+ <select id="rpGroup" aria-label="Group"><option>All</option></select>
+ <div class="seg" id="rpRef"><button type="button" data-ref="prev">From prev close</button><button type="button" data-ref="open">From day's open</button></div>
+ <span class="mut" id="rpInfo" style="font-size:12px"></span>
+</div>
+<div id="rpBody"><div class="empty">Pick a date and a time, then Show.</div></div>
 </div>
 
 <div class="tab" id="tab-backtest">
@@ -947,6 +1011,70 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   }
   load();
   document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
+})();
+(function(){
+  var tab=document.getElementById('tab-replay'); if(!tab)return;
+  var st={group:'All',ref:'prev',sort:'chg',desc:true}, data=null, timer=null;
+  var body=document.getElementById('rpBody'), dEl=document.getElementById('rpDate'), tEl=document.getElementById('rpTime'), gEl=document.getElementById('rpGroup'), info=document.getElementById('rpInfo');
+  var times=[]; for(var m=9*60+30;m<=15*60+30;m+=15){times.push(('0'+Math.floor(m/60)).slice(-2)+':'+('0'+m%60).slice(-2))}
+  tEl.innerHTML=times.map(function(t){return '<option'+(t==='09:45'?' selected':'')+'>'+t+'</option>'}).join('');
+  try{var sv=JSON.parse(localStorage.getItem('replay')||'{}'); if(sv.date)dEl.value=sv.date; if(sv.time)tEl.value=sv.time; if(sv.ref==='open')st.ref='open'}catch(e){}
+  function keep(){try{localStorage.setItem('replay',JSON.stringify({date:dEl.value,time:tEl.value,ref:st.ref}))}catch(e){}}
+  function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+  function sg(x){return x==null?'–':(x>0?'+':'')+x.toFixed(2)+'%'}
+  function cls(x){return x>0?'pos':x<0?'neg':''}
+  function chip(n,w){if(!n)return '–';return '<span class="stk '+(n>0?'g':'r')+'" title="'+Math.abs(n)+' '+w+' candles in a row closed '+(n>0?'green':'red')+'">'+(n>0?'🚀':'🔴')+'x'+Math.abs(n)+'</span>'}
+  var TF=['15m','1H','4H','1D','1W'];
+  function tc(r){if(!r.of)return '–';var c=r.up>=4?'g':r.up<=2?'r':'n';return '<span class="tfc '+c+'" title="'+(r.t||[]).map(function(x,i){return TF[i]+(x>0?' up':x<0?' down':' ?')}).join(', ')+'">'+r.up+'/'+r.of+'</span>'}
+  function vol(v){if(v==null)return '–';return v>=1e7?(v/1e7).toFixed(1)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(0)+'K':String(v)}
+  function inGroup(r){return st.group==='All'||(st.group==='Nifty 100'&&r.large)||(st.group==='Outside Nifty 100'&&!r.large)||r.sector===st.group}
+  function val(r,k){var x=k==='chg'?(st.ref==='open'?r.chg_open:r.chg):/^(eod|1d|3d|5d)$/.test(k)?(r.after||{})[k]:r[k];return x}
+  var COLS=[['symbol','Symbol'],['price','Price'],['chg','% chg'],['streak','1D streak'],['s15','15m streak'],['up','Trend'],['rvol','RVOL'],['vol','Volume'],['eod','Rest of day'],['1d','+1 day'],['3d','+3 days'],['5d','+5 days']];
+  function paint(){
+    var j=data;
+    if(j.error){body.innerHTML='<div class="empty">'+esc(j.error)+'</div>';return}
+    var secs=[...new Set(j.rows.map(function(r){return r.sector}))].filter(Boolean).sort();
+    gEl.innerHTML=['All','Nifty 100','Outside Nifty 100'].concat(secs).map(function(g){return '<option'+(g===st.group?' selected':'')+'>'+esc(g)+'</option>'}).join('');
+    [].forEach.call(document.querySelectorAll('#rpRef button'),function(b){b.classList.toggle('on',b.dataset.ref===st.ref)});
+    var rows=j.rows.filter(inGroup), up=rows.filter(function(r){return val(r,'chg')>0}).length, dn=rows.filter(function(r){return val(r,'chg')<0}).length;
+    var h='<div style="font-size:13px"><b>'+esc(j.date)+' at '+esc(j.time)+'</b> · <span class="pos"><b>'+up+'</b> up</span> · <span class="neg"><b>'+dn+'</b> down</span>'+(up+dn?' · <b>'+Math.round(up/(up+dn)*100)+'%</b> of '+esc(st.group)+' up':'')+'</div>';
+    h+='<div class="slbreadth"><i style="width:'+(up+dn?Math.round(up/(up+dn)*100):0)+'%"></i></div>';
+    h+='<div class="mut" style="font-size:12px">Sectors by buying at that time (median move · up/down). Tap one to open it.</div><div class="slsecs">'+
+      ((st.ref==='open'&&j.sectors_open)||j.sectors).map(function(s){return '<button type="button" class="chip '+(s.median>0?'ok':s.median<0?'no':'')+'" data-g="'+esc(s.name)+'">'+esc(s.name)+' '+sg(s.median)+' · '+s.adv+'/'+s.dec+'</button>'}).join('')+'</div>';
+    h+='<div class="mut" style="font-size:12px;margin-top:6px">How stocks moved after '+esc(j.time)+' (whole list): average move · share that went up</div><div class="tbl"><table><thead><tr><th>Group</th><th class="r">Stocks</th><th class="r">Rest of day</th><th class="r">+1 day</th><th class="r">+3 days</th><th class="r">+5 days</th></tr></thead><tbody>'+
+      j.summary.map(function(g){return '<tr><td>'+esc(g.name)+'</td><td class="r num">'+g.n+'</td>'+['eod','1d','3d','5d'].map(function(k){return '<td class="r num '+cls(g[k])+'">'+sg(g[k])+(g[k+'_up']!=null?' · '+g[k+'_up']+'%':'')+'</td>'}).join('')+'</tr>'}).join('')+'</tbody></table></div>';
+    var k=st.sort, d=st.desc?-1:1;
+    rows=rows.slice().sort(function(a,b){var x=val(a,k),y=val(b,k);if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y):x-y)*d});
+    h+='<div class="slwrap" style="margin-top:10px"><table class="sltbl"><thead><tr>'+COLS.map(function(c){return '<th data-k="'+c[0]+'" class="'+(c[0]===k?'on ':'')+(c[0]==='symbol'?'':'r')+'">'+c[1]+(c[0]===k?(st.desc?' ↓':' ↑'):'')+'</th>'}).join('')+'</tr></thead><tbody>'+
+      rows.map(function(r){var a=r.after||{};return '<tr><td><b>'+esc(r.symbol)+'</b></td><td class="r num">'+r.price.toFixed(2)+'</td><td class="r num '+cls(val(r,'chg'))+'">'+sg(val(r,'chg'))+'</td><td class="r">'+chip(r.streak,'daily')+'</td><td class="r">'+chip(r.s15,'15-minute')+'</td><td class="r">'+tc(r)+'</td><td class="r num">'+(r.rvol!=null?r.rvol+'x':'–')+'</td><td class="r num">'+vol(r.vol)+'</td>'+
+        ['eod','1d','3d','5d'].map(function(x){return '<td class="r num '+cls(a[x])+'">'+sg(a[x])+'</td>'}).join('')+'</tr>'}).join('')+'</tbody></table></div>';
+    h+='<p class="dim" style="font-size:12px;margin-top:10px">Built from the saved 15-minute candles (about 2 years). Trend counts 15m, 1H, 4H, 1D and 1W (close above its 20 EMA); 5m is left out because 5-minute candles are kept for only 30 days. "Rest of day" is the move from the price at '+esc(j.time)+' to that day\'s close; +1, +3 and +5 days are to those days\' closes. This looks back at history; it is not a buy rule.</p>';
+    body.innerHTML=h;
+    [].forEach.call(body.querySelectorAll('.slsecs button'),function(b){b.onclick=function(){st.group=b.dataset.g;paint()}});
+    [].forEach.call(body.querySelectorAll('.sltbl th'),function(t){t.onclick=function(){var kk=t.dataset.k;if(st.sort===kk)st.desc=!st.desc;else{st.sort=kk;st.desc=kk!=='symbol'}paint()}});
+  }
+  function got(j){
+    clearTimeout(timer);
+    if(j.from&&j.to){dEl.min=j.from;dEl.max=j.to;info.textContent='Saved candles: '+j.from+' to '+j.to}
+    if(j.status==='ready'){data=j;paint();return}
+    if(j.status==='running'){body.innerHTML='<div class="empty">Making the replay for '+esc(j.what||'')+' (about a minute)…</div>';timer=setTimeout(check,4000);return}
+    if(j.status==='error'){body.innerHTML='<div class="empty">'+esc(j.error)+'</div>';return}
+    if(j.status==='idle')return;
+    if(j.status==='missing'&&j.from){body.innerHTML='<div class="empty">Not made yet for this date and time. Press Show.</div>';return}
+    if(!j.from){body.innerHTML='<div class="empty">No saved 15-minute candles yet. Run the 15-min backtest once (run_intradaytest.sh) and they are saved.</div>';return}
+  }
+  function check(){
+    fetch('/api/replay?date='+dEl.value+'&time='+tEl.value,{credentials:'same-origin'}).then(function(r){return r.json()}).then(got).catch(function(){body.innerHTML='<div class="empty">Could not load the replay.</div>'});
+  }
+  document.getElementById('rpGo').onclick=function(){
+    if(!dEl.value){body.innerHTML='<div class="empty">Pick a date first.</div>';return}
+    keep();
+    fetch('/api/replay',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:dEl.value,time:tEl.value})}).then(function(r){return r.json()}).then(got).catch(function(){body.innerHTML='<div class="empty">Could not start the replay.</div>'});
+  };
+  gEl.onchange=function(){st.group=gEl.value;if(data)paint()};
+  [].forEach.call(document.querySelectorAll('#rpRef button'),function(b){b.onclick=function(){st.ref=b.dataset.ref;keep();if(data)paint()}});
+  function opened(){if(location.hash==='#replay'){fetch('/api/replay',{credentials:'same-origin'}).then(function(r){return r.json()}).then(got).catch(function(){})}}
+  window.addEventListener('hashchange',opened); setTimeout(opened,50);
 })();
 (function(){
   var tabs=[].slice.call(document.querySelectorAll('#tabs a'));

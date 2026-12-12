@@ -24,6 +24,7 @@ Website 4 tab ma:
 | **Weekly report** | Dar shanivare 9 AM: Equity ane Options no athvadiya no hisaab, Paper trading tab ma |
 | **Stop-loss test** | Backtest tab: e j entry par 6 SL ni sarkhamni (10 divas low = haal no SL, 5 divas low, 1/1.5/2 ATR, 50 DMA niche close). Rules now ane "best pick, 1 open" banne par. Juna data par pasand, chhella 6 mahina par chakasni. Shanivare 9 AM aapoaap, ke "Run stop-loss test now" button. Live scan ane paper trading no SL badlato nathi |
 | **G2 reversal** | Juno G2 scan ane eno paper khato (badlav nathi) |
+| **Replay** | Bhutkal ni koi tarikh ane samay pasand karo (jem ke 9:45): te vakhte Stock list shu batavat (% badlav, sector breadth, 1D ane 15m streak, trend 15m/1H/4H/1D/1W mathi ketla up, volume ane RVOL), ane pachhi darek stock ketlo chalyo: e divas na close sudhi, +1, +3, +5 divas. Trend group pramane saransh (5/5, 4/5 ... ) jethi joi shakay ke kaya stock pachhi vadhu chalya. Fakt saved 15-minute candle (`intraday_cache/`, 15-min backtest e banave, ~2 varsh) thi; Dhan call nathi. "Show" dabavo to `replay.py` ~1 minute ma file banave (`reports/replay/`, chhelli 30 rakhe). 5m trend nathi kem ke 5-minute candle fakt 30 divas rahe. Aa itihas jova mate che, buy niyam nathi |
 
 Live bhav Dhan Data API thi (market quote + option chain). **Website ane swing code koi order mukta nathi** — fakt analysis ane paper trading.
 Salah nathi. Stop loss vagar trade nahi.
@@ -71,6 +72,7 @@ cd /opt/stockdesk && sudo -u stock ./venv/bin/python swing_backtest.py      # ba
 cd /opt/stockdesk && sudo -u stock ./venv/bin/python stock_list.py snap --force   # Stock list na bhav atyare j
 cd /opt/stockdesk && sudo -u stock ./venv/bin/python stock_list.py streaks        # Stock list streak atyare j
 cd /opt/stockdesk && sudo -u stock ./venv/bin/python stock_list.py frames --force # Stock list trend / 15m streak atyare j (pehli vaar ~5 minute)
+cd /opt/stockdesk && sudo -u stock ./venv/bin/python replay.py 2026-11-20 09:45   # Replay ek tarikh/samay mate (website nu Show button pan aa j kare)
 cd /opt/stockdesk && sudo -u stock ./run_weekly.sh                          # weekly report atyare j
 ```
 
@@ -119,6 +121,7 @@ python -m pytest -q tests # offline tests (internet ke keys vagar)
 - `dhan_api.py` — Dhan Data API (quote, option chain) — fakt vanchvanu, order nahi
 - `swing_data.py` — news (Google News), results date (Yahoo/NSE), company (Yahoo, screener.in)
 - `swing.py` — scan + paper ledger (`paper_equity.csv`, `paper_options.csv`)
+- `replay.py` — Replay tab (bhutkal ni tarikh no Stock list ane pachhi ni chal)
 - `web.py` — website · `dhan_screener.py` — G2 scan (juno `buy` command badlyo nathi)
 - `live_alerts.py` + `run_live.sh` — bajar vakhte dar minute SL / target / profit lock / trigger check (alert site par)
 - `swing_backtest.py` — Equity swing na niyam no backtest (`reports/swing_backtest.json`)
