@@ -160,7 +160,7 @@ def rel_volume(V: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- one trade, one stock
 def run_trade(o, h, l, c, start: int, entry: float, stop: float, be: bool = True) -> list:
     """Candles from `start` (the entry candle) to EXIT_SLOT. Long-side prices (shorts come in mirrored).
-    Returns legs as (price, share of qty, reason)."""
+    Returns legs as (price, share of qty, reason, candle index of the exit)."""
     risk = entry - stop
     tg = [entry + k * risk for k in TARGETS]
     left = [0.5, 0.25, 0.25]
@@ -169,18 +169,18 @@ def run_trade(o, h, l, c, start: int, entry: float, stop: float, be: bool = True
         if math.isnan(c[k]):
             continue
         if l[k] <= sl:
-            legs.append((min(o[k], sl), sum(left), "BE" if sl >= entry else "SL"))
+            legs.append((min(o[k], sl), sum(left), "BE" if sl >= entry else "SL", k))
             return legs
         for i, t in enumerate(tg):
             if left[i] and h[k] >= t:
-                legs.append((max(o[k], t), left[i], f"T{i + 1}"))
+                legs.append((max(o[k], t), left[i], f"T{i + 1}", k))
                 left[i] = 0
                 if i == 0 and be:
                     sl = max(sl, entry)
         if not sum(left):
             return legs
-    last = next(c[k] for k in range(EXIT_SLOT, -1, -1) if not math.isnan(c[k]))
-    legs.append((last, sum(left), "EOD"))
+    k_last = next(k for k in range(EXIT_SLOT, -1, -1) if not math.isnan(c[k]))
+    legs.append((c[k_last], sum(left), "EOD", k_last))
     return legs
 
 
@@ -221,13 +221,13 @@ def _side(dates, O, H, L, C, rv, trend, side: str, rvols, cut_max: int) -> list:
             legs = run_trade(o, h, l, c, at, entry, stop)
             pnl, done = 0.0, 0
             out_legs = []
-            for n, (px, share, why) in enumerate(legs):
+            for n, (px, share, why, slot) in enumerate(legs):
                 q = qty - done if n == len(legs) - 1 else int(round(qty * share))
                 done += q
                 if q <= 0:
                     continue
                 pnl += (px - entry) * q - COST_PCT / 100 * (abs(px) + abs(entry)) * q
-                out_legs.append({"price": round(abs(px), 2), "qty": q, "reason": why})
+                out_legs.append({"price": round(abs(px), 2), "qty": q, "reason": why, "slot": int(slot)})
             out.append({"date": str(dates[d].date()), "side": side, "rvol_need": need, "slot": k, "at": at,
                         "rvol": round(float(r[k]), 2), "entry": round(abs(entry), 2), "sl": round(abs(stop), 2),
                         "qty": qty, "legs": out_legs, "reason": out_legs[-1]["reason"] if out_legs else "EOD",
@@ -362,6 +362,7 @@ def build_report(cands: list, moves: dict, sector_of: dict, nifty) -> dict:
             "test_from": cut, "test_to": end, "stocks": len({c["symbol"] for c in cands}), "pass": ok,
             "verdict": why, "chosen": i, "rows": rows, "checks": checks, "daily_version": daily_result(),
             "test_trades": [t for t in sims[i]["trades"] if t["date"] >= cut][::-1], "not_tested": NOT_TESTED,
+            "all_trades": sims[i]["trades"],
             "rules_note": __doc__.split("Walk-forward")[0].strip()}
 
 

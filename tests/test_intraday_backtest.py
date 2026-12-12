@@ -56,9 +56,9 @@ def test_run_trade_pyramid_breakeven_and_square_off():
     h[5] = 101.2                   # T1 at 101
     l[7] = 99.9                    # back to entry: rest out at break-even
     legs = IB.run_trade(o, h, l, c, 4, 100.0, 99.0)
-    assert legs == [(101.0, 0.5, "T1"), (100.0, 0.5, "BE")]
+    assert legs == [(101.0, 0.5, "T1", 5), (100.0, 0.5, "BE", 6)]
     legs = IB.run_trade(o, np.full(n, 100.5), np.full(n, 99.5), np.full(n, 100.2), 4, 100.0, 99.0)
-    assert legs == [(100.2, 1.0, "EOD")]
+    assert legs == [(100.2, 1.0, "EOD", IB.EXIT_SLOT)]
 
 
 def breakout_day(target_day, short=False):
