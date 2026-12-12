@@ -1,4 +1,5 @@
 cache/
+intraday_cache/
 logs/
 reports/
 venv/
