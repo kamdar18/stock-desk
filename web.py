@@ -381,14 +381,16 @@ def fetch_prices(syms, fno_ids=()):
 
 @app.get("/api/stocklist")
 def api_stocklist():
-    """Stock list tab: saved live prices (stock_list.py snap) + daily streaks (stock_list.py streaks). No Dhan call here."""
+    """Stock list tab: saved live prices (stock_list.py snap), daily streaks (stock_list.py streaks) and the
+    15-min streak / trend panel / volume (stock_list.py frames). No Dhan call here."""
     import stock_list as SL
     try:
         top = max(0, min(int(request.args.get("top", "0")), 50))
     except ValueError:
         top = 0
     return SL.build_view(load_json("stock_list_snaps.json"), load_json("stock_list_streaks.json"),
-                         request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top)
+                         request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top,
+                         frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table")
 
 
 @app.get("/api/status")
@@ -536,6 +538,11 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .slrow{display:flex;justify-content:space-between;gap:8px;padding:6px 12px;font-size:13px;border-bottom:1px solid #0a0f1c}
 .slnone{padding:12px;color:var(--mut);font-size:13px;background:var(--panel)}
 .stk{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px;margin-right:4px}.stk.g{background:#22c55e33;color:#bbf7d0}.stk.r{background:#f43f5e33;color:#fecdd3}
+.slrow{cursor:pointer;flex-wrap:wrap}.slsub{flex-basis:100%;font-size:11px;color:var(--mut);margin-top:2px}.slsub .k{color:var(--dim);margin-right:2px}
+.tfc{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px}.tfc.g{background:#22c55e33;color:#bbf7d0}.tfc.r{background:#f43f5e33;color:#fecdd3}.tfc.n{background:#94a3b833;color:var(--mut)}
+.sltf{flex-basis:100%;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:6px}.sltf span{text-align:center;font-size:11px;font-weight:700;border-radius:6px;padding:3px 0;background:#94a3b822;color:var(--mut)}.sltf span.g{background:#22c55e33;color:#bbf7d0}.sltf span.r{background:#f43f5e33;color:#fecdd3}
+.sltbl{width:100%;border-collapse:collapse;font-size:13px}.sltbl th{cursor:pointer;text-align:left;font-size:12px;color:var(--mut);padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}.sltbl th.on{color:var(--txt,#fff)}
+.sltbl td{padding:6px 8px;border-bottom:1px solid #0a0f1c;white-space:nowrap}.sltbl .r{text-align:right}.slwrap{overflow-x:auto}
 @media(max-width:700px){.slcols{gap:8px}.slrow{padding:6px 8px;font-size:12px}.slspot{grid-template-columns:1fr}}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
@@ -625,11 +632,12 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>
 
 <div class="tab" id="tab-stocks">
-<div class="sh"><h2>Stock list</h2><p>Nifty 500 by group, from Dhan live prices saved every minute in market hours</p></div>
+<div class="sh"><h2>Stock list</h2><p>Nifty 500 by group, from Dhan live prices saved every minute in market hours; trend and 15-min streak every 15 minutes</p></div>
 <div class="slctl">
  <select id="slGroup" aria-label="Group"><option>All</option></select>
  <div class="seg" id="slRef"><button type="button" data-ref="prev">From prev close</button><button type="button" data-ref="open">From today's open</button></div>
- <label><input type="checkbox" id="slTop"> Top 5 only</label>
+ <div class="seg" id="slView"><button type="button" data-v="cols">Up / down</button><button type="button" data-v="table">Table</button></div>
+ <label id="slTopL"><input type="checkbox" id="slTop"> Top 5 only</label>
  <span class="mut" id="slTime" style="font-size:12px"></span>
 </div>
 <div id="slBody"><div class="empty">Loading…</div></div>
@@ -967,23 +975,42 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 });
 (function(){
   var tab=document.getElementById('tab-stocks'); if(!tab)return;
-  var st={group:'All',ref:'prev',top:false}, timer=null, body=document.getElementById('slBody'), sel=document.getElementById('slGroup');
-  try{var sv=JSON.parse(localStorage.getItem('stocklist')||'{}'); if(sv.group)st.group=sv.group; if(sv.ref)st.ref=sv.ref; st.top=!!sv.top}catch(e){}
+  var st={group:'All',ref:'prev',top:false,view:'cols',sort:'chg',desc:true}, timer=null, body=document.getElementById('slBody'), sel=document.getElementById('slGroup'), openSym={}, last=null;
+  try{var sv=JSON.parse(localStorage.getItem('stocklist')||'{}'); if(sv.group)st.group=sv.group; if(sv.ref)st.ref=sv.ref; st.top=!!sv.top;
+    if(sv.view==='table')st.view='table'; if(sv.sort)st.sort=sv.sort; if(sv.desc===false)st.desc=false}catch(e){}
   function keep(){try{localStorage.setItem('stocklist',JSON.stringify(st))}catch(e){}}
   function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
   function sg(x){return (x>0?'+':'')+x.toFixed(2)+'%'}
-  function chip(n){if(!n)return '';return '<span class="stk '+(n>0?'g':'r')+'" title="'+Math.abs(n)+' daily candles in a row closed '+(n>0?'green':'red')+'">x'+Math.abs(n)+'</span>'}
+  function chip(n,what){if(!n)return '';what=what||'daily';return '<span class="stk '+(n>0?'g':'r')+'" title="'+Math.abs(n)+' '+what+' candles in a row closed '+(n>0?'green':'red')+'">'+(n>0?'🚀':'🔴')+'x'+Math.abs(n)+'</span>'}
+  var TFS=['5m','15m','1H','4H','1D','1W'];
+  function tcount(r){if(!r.of)return '';var c=r.up>=4?'g':r.up<=2?'r':'n';return '<span class="tfc '+c+'" title="Timeframes up (close above 20 EMA): '+(r.t||[]).map(function(x,i){return TFS[i]+(x>0?' up':x<0?' down':' ?')}).join(', ')+'">'+r.up+'/'+r.of+'</span>'}
+  function panel(r){return '<div class="sltf">'+TFS.map(function(n,i){var x=(r.t||[])[i];return '<span class="'+(x>0?'g':x<0?'r':'')+'">'+n+' '+(x>0?'▲':x<0?'▼':'–')+'</span>'}).join('')+'</div>'}
+  function vol(v){if(v==null)return '–';return v>=1e7?(v/1e7).toFixed(1)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(0)+'K':String(v)}
+  function sub(r){var p=[];if(r.streak)p.push('<span class="k">1D</span>'+chip(r.streak));if(r.s15)p.push('<span class="k">15m</span>'+chip(r.s15,'15-minute'));
+    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');return p.length?'<div class="slsub">'+p.join(' ')+'</div>':''}
   function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
   function rows(list,pos){
     if(!list.length)return '<div class="slnone">None</div>';
-    return list.map(function(r){return '<div class="slrow" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+'</b><span class="num">'+chip(r.streak)+sg(r.chg)+'</span></div>'}).join('');
+    return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r):'')+'</div>'}).join('');
+  }
+  var COLS=[['symbol','Symbol'],['ltp','Close'],['chg','% chg'],['vol','Volume'],['rvol','RVOL'],['streak','1D streak'],['s15','15m streak'],['up','Trend']];
+  function table(list){
+    if(!list.length)return '<div class="slnone">None</div>';
+    var k=st.sort, d=st.desc?-1:1;
+    list=list.slice().sort(function(a,b){var x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;
+      return (typeof x==='string'?x.localeCompare(y):x-y)*d});
+    var h='<div class="slwrap"><table class="sltbl"><thead><tr>'+COLS.map(function(c){return '<th data-k="'+c[0]+'" class="'+(c[0]===k?'on ':'')+(c[0]==='symbol'?'':'r')+'">'+c[1]+(c[0]===k?(st.desc?' ↓':' ↑'):'')+'</th>'}).join('')+'</tr></thead><tbody>';
+    h+=list.map(function(r){return '<tr><td><b>'+esc(r.symbol)+'</b></td><td class="r num">'+(r.ltp!=null?r.ltp.toFixed(2):'–')+'</td><td class="r num '+(r.chg>0?'pos':r.chg<0?'neg':'')+'">'+sg(r.chg)+'</td><td class="r num">'+vol(r.vol)+'</td><td class="r num">'+(r.rvol!=null?r.rvol+'x':'–')+'</td><td class="r">'+(chip(r.streak)||'–')+'</td><td class="r">'+(chip(r.s15,'15-minute')||'–')+'</td><td class="r">'+(tcount(r)||'–')+'</td></tr>'}).join('');
+    return h+'</tbody></table></div>';
   }
   function mover(m,lbl){return '<div><span class="mut">'+lbl+'</span><br>'+(m?'<b>'+esc(m.symbol)+'</b> <span class="'+(m.chg>0?'pos':'neg')+' num">'+sg(m.chg)+'</span> <span class="dim">'+esc(m.from)+'–'+esc(m.to)+'</span>':'<span class="dim">Not yet (needs 15 minutes of saved prices)</span>')+'</div>'}
   function paint(j){
     sel.innerHTML=j.groups.map(function(g){return '<option'+(g===j.group?' selected':'')+'>'+esc(g)+'</option>'}).join('');
     st.group=j.group;
     [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.classList.toggle('on',b.dataset.ref===j.ref)});
-    document.getElementById('slTop').checked=!!j.top;
+    [].forEach.call(document.querySelectorAll('#slView button'),function(b){b.classList.toggle('on',b.dataset.v===st.view)});
+    document.getElementById('slTopL').style.display=st.view==='table'?'none':'';
+    document.getElementById('slTop').checked=!!j.top; last=j;
     if(!j.ready){document.getElementById('slTime').textContent='';
       body.innerHTML='<div class="empty">No live prices saved yet. They are saved every minute in market hours (9:15–3:30, Mon–Fri).</div>';return}
     document.getElementById('slTime').textContent='Prices at '+j.time.slice(11,16)+(j.date?' · '+j.date:'')+(j.open?'':' · market closed');
@@ -992,22 +1019,29 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     h+='<div class="slspot">'+mover(j.up15,'Fastest up (15 min)')+mover(j.down15,'Fastest down (15 min)')+'</div>';
     if(j.sectors.length){h+='<div class="mut" style="font-size:12px">Sectors by buying (median move · up/down). Tap one to open it.</div><div class="slsecs">'+
       j.sectors.map(function(s){return '<button type="button" class="chip '+(s.median>0?'ok':s.median<0?'no':'')+'" data-g="'+esc(s.name)+'">'+esc(s.name)+' '+sg(s.median)+' · '+s.adv+'/'+s.dec+'</button>'}).join('')+'</div>'}
-    h+='<div class="slcols"><div><div class="slhead g">Advances '+j.n_adv+'</div>'+rows(j.adv,true)+'</div><div><div class="slhead r">Declines '+j.n_dec+'</div>'+rows(j.dec,false)+'</div></div>';
-    h+='<p class="dim" style="font-size:12px;margin-top:10px">x5 = 5 daily candles in a row closed green (close above open), red chip = red in a row. '+
-      (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Streaks appear after the next 3:45 PM scan.')+' This list helps you find stocks; it is not a buy rule.</p>';
+    if(st.view==='table'&&j.rows)h+=table(j.rows);
+    else h+='<div class="slcols"><div><div class="slhead g">Advances '+j.n_adv+'</div>'+rows(j.adv,true)+'</div><div><div class="slhead r">Declines '+j.n_dec+'</div>'+rows(j.dec,false)+'</div></div>';
+    h+='<p class="dim" style="font-size:12px;margin-top:10px">🚀x5 = 5 candles in a row closed green (close above open), 🔴x5 = red in a row; 1D on daily candles, 15m on 15-minute candles. '+
+      (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Daily streaks appear after the next 3:45 PM scan.')+
+      ' Trend 4/6 = 4 of 5m, 15m, 1H, 4H, 1D, 1W have the close above the 20 EMA'+(st.view==='table'?'':'; tap a stock to see which')+'. '+
+      (j.frames_time?'Trend, 15m streak and volume at '+esc(j.frames_time.slice(11,16))+' · '+esc(j.frames_time.slice(0,10))+', updated every 15 minutes in market hours.':'Trend, 15m streak and volume appear after the first 15-minute update.')+
+      ' This list helps you find stocks; it is not a buy rule.</p>';
     body.innerHTML=h;
     [].forEach.call(body.querySelectorAll('.slsecs button'),function(b){b.onclick=function(){st.group=b.dataset.g;keep();load()}});
+    [].forEach.call(body.querySelectorAll('.slrow[data-s]'),function(r){r.onclick=function(){var s=r.dataset.s;if(openSym[s])delete openSym[s];else openSym[s]=1;paint(last)}});
+    [].forEach.call(body.querySelectorAll('.sltbl th'),function(t){t.onclick=function(){var k=t.dataset.k;if(st.sort===k)st.desc=!st.desc;else{st.sort=k;st.desc=k!=='symbol'}keep();paint(last)}});
   }
   function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
   function load(){
     if(!tab.classList.contains('on')||document.hidden){later(60000);return}
-    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top?5:0),{credentials:'same-origin'}).then(function(r){
+    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top&&st.view!=='table'?5:0)+'&view='+st.view,{credentials:'same-origin'}).then(function(r){
       if(r.status===401)throw 'auth';return r.json()}).then(function(j){paint(j);later(j.open?60000:300000)}).catch(function(e){
       if(e==='auth'){body.innerHTML='<div class="empty">Signed out. Reload the page.</div>';return}
       body.innerHTML='<div class="empty">Could not load the stock list. Trying again.</div>';later(30000)});
   }
   sel.onchange=function(){st.group=sel.value;keep();load()};
   [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.onclick=function(){st.ref=b.dataset.ref;keep();load()}});
+  [].forEach.call(document.querySelectorAll('#slView button'),function(b){b.onclick=function(){st.view=b.dataset.v;keep();load()}});
   document.getElementById('slTop').onchange=function(){st.top=this.checked;keep();load()};
   window.addEventListener('hashchange',function(){if(location.hash==='#stocks')load()});
   document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});

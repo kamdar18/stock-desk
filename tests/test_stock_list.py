@@ -131,3 +131,109 @@ def test_snap_command_saves_prices_and_reuses_the_day_list(tmp_path, monkeypatch
     assert f["snaps"][-1]["ltp"] == {"TCS": 1010.0, "SAIL": 49.0}
     v = SL.build_view(f, None)
     assert [r["symbol"] for r in v["adv"]] == ["TCS"] and [r["symbol"] for r in v["dec"]] == ["SAIL"]
+
+
+# ---------------------------------------------------------------- 15-min streak, trend panel, volume
+import pandas as pd
+from datetime import date, timedelta
+
+
+def five_min(days, start=date(2026, 11, 2), step=0.1, vol=100, end_slot=75, stamp="start"):
+    """Fake 5-minute candles: `days` trading days, each candle closes `step` above its open."""
+    rows, idx, d, price = [], [], start, 100.0
+    while len(set(x.date() for x in idx)) < days:
+        if d.weekday() < 5:
+            for k in range(end_slot if len(set(x.date() for x in idx)) == days - 1 else 75):
+                t = datetime(d.year, d.month, d.day, 9, 15) + timedelta(minutes=5 * k + (5 if stamp == "end" else 0))
+                idx.append(t)
+                rows.append([price, price + step, vol])
+                price += step
+        d += timedelta(days=1)
+    return pd.DataFrame(rows, columns=["Open", "Close", "Volume"], index=pd.DatetimeIndex(idx))
+
+
+def test_end_stamps_are_moved_to_start_stamps():
+    df = SL.to_start_stamps(five_min(1, stamp="end"))
+    assert df.index[0].strftime("%H:%M") == "09:15"
+    same = five_min(1)
+    assert SL.to_start_stamps(same) is same
+
+
+def test_resample_starts_every_day_at_915():
+    df = five_min(2)
+    h1 = SL.resample(df, 60)
+    assert [t.strftime("%H:%M") for t in h1.index[:7]] == ["09:15", "10:15", "11:15", "12:15", "13:15", "14:15", "15:15"]
+    assert len(h1) == 14
+    h4 = SL.resample(df, 240)
+    assert [t.strftime("%H:%M") for t in h4.index[:2]] == ["09:15", "13:15"]
+    m15 = SL.resample(df, 15)
+    assert len(m15) == 50 and m15["Volume"].iloc[0] == 300
+    assert m15["Open"].iloc[0] == df["Open"].iloc[0] and m15["Close"].iloc[0] == df["Close"].iloc[2]
+
+
+def test_ema_trend_up_down_and_unknown():
+    assert SL.ema_trend(range(1, 30)) == 1
+    assert SL.ema_trend(range(30, 1, -1)) == -1
+    assert SL.ema_trend([1, 2, 3]) == 0
+
+
+def test_daily_bases_and_slow_trend_with_a_later_price():
+    days = [date(2026, 6, 1) + timedelta(days=i) for i in range(400)]
+    days = [d for d in days if d.weekday() < 5]
+    closes = [100 + i for i in range(len(days))]           # steady rise
+    b = SL.daily_bases(days, closes)
+    close, d_prev, d_incl, w_prev, w_incl = b
+    assert close == closes[-1] and d_prev < d_incl < close and w_prev < w_incl
+    as_of = str(days[-1])
+    assert SL.slow_trend(b, as_of) == (1, 1)                            # at the close: both up
+    nxt = days[-1] + timedelta(days=3 if days[-1].weekday() == 4 else 1)
+    assert SL.slow_trend(b, as_of, 50, str(nxt)) == (-1, -1)           # next day's price far below: both down
+    assert SL.slow_trend(None, as_of) == (0, 0)
+    assert SL.daily_bases(days[:5], closes[:5]) is None
+
+
+def test_volume_now_compares_with_same_time_of_day():
+    df = five_min(6, end_slot=12)            # 5 full days, then today up to 10:15
+    today, rv = SL.volume_now(df)
+    assert today == 1200 and rv == 1.0       # same volume per candle as the earlier days at the same time
+    df.loc[df.index[-1], "Volume"] = 1300
+    assert SL.volume_now(df)[1] == 2.0
+    assert SL.volume_now(five_min(3))[1] is None        # fewer than 5 earlier days
+
+
+def test_stock_frames_counts_timeframes_up():
+    df = five_min(15)
+    days = sorted(set(df.index.date))
+    base = SL.daily_bases([date(2026, 1, 1) + timedelta(days=i) for i in range(200)], [50 + i * 0.1 for i in range(200)])
+    f = SL.stock_frames(df, base, "2026-07-19")
+    assert f["t"][:4] == [1, 1, 1, 1] and f["s15"] > 0
+    assert f["of"] == 6 and f["up"] == 6
+    f2 = SL.stock_frames(None, None, None)
+    assert f2["of"] == 0 and f2["s15"] is None
+    assert str(days[-1]) > "2026-07-19"
+
+
+def test_build_view_adds_frames_and_table_rows():
+    f = day([("2026-12-14 09:20:05", {"TCS": q(101, 100, 100), "INFY": q(100, 100, 100), "SAIL": q(99, 100, 100)})])
+    fr = {"time": "2026-12-14 09:31", "stocks": {"TCS": {"t": [1, 1, 1, -1, 1, 1], "up": 5, "of": 6, "s15": 3, "vol": 5000, "rvol": 1.8}}}
+    v = SL.build_view(f, None, frames=fr, table=True)
+    tcs = v["adv"][0]
+    assert tcs["symbol"] == "TCS" and tcs["up"] == 5 and tcs["s15"] == 3 and tcs["rvol"] == 1.8
+    assert {r["symbol"] for r in v["rows"]} == {"TCS", "INFY", "SAIL"}       # flat INFY is in the table
+    assert v["frames_time"] == "2026-12-14 09:31" and v["tfs"][0] == "5m"
+    assert "rows" not in SL.build_view(f, None, frames=fr)
+
+
+def test_tf_candles_tops_up_the_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(SL, "TF_CACHE", tmp_path)
+    full = five_min(3, start=date(2026, 12, 7))
+    calls = []
+
+    def fake(api, sid, seg, inst, frm, to, interval=15):
+        calls.append((frm, interval))
+        return full[full.index.date >= frm]
+    a = SL.tf_candles(None, "M&M", "1", today=date(2026, 12, 9), fetch=fake)
+    assert calls[0] == (date(2026, 11, 9), 5) and len(a) == len(full)
+    b = SL.tf_candles(None, "M&M", "1", today=date(2026, 12, 9), fetch=fake)
+    assert calls[1][0] == date(2026, 12, 9) and len(b) == len(full)       # only the last day read again
+    assert (tmp_path / "M_M.pkl").exists()
