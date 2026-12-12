@@ -68,6 +68,35 @@ def test_missing_call_candle_then_stock_sl_sells_at_next_open():
     assert (t["reason"], t["slot_out"], t["exit"], t["gaps"]) == ("SL", 8, 9.0, 1)
 
 
+def test_fixed_target_sells_at_target_or_gap_open_and_sl_wins_a_tie():
+    stock = np.array(flat(100.0))
+    c, h, o = flat(10.0), flat(10.1), flat(10.0)
+    h[8] = 12.5                              # +25%: a 20% target fills at 12.0
+    t = OB.option_trade(arrs(c, high=h, opn=o), stock, 5, 99.0, 0, 0.0, 100, target=0.2)
+    assert (t["reason"], t["slot_out"], t["exit"]) == ("TARGET", 8, 12.0)
+    assert OB.option_trade(arrs(c, high=h, opn=o), stock, 5, 99.0, 0, 0.0, 100, target=0.3)["reason"] == "EOD"
+    o[8] = 12.4                              # opens above the target: sold at the open
+    assert OB.option_trade(arrs(c, high=h, opn=o), stock, 5, 99.0, 0, 0.0, 100, target=0.2)["exit"] == 12.4
+    stock[8] = 98.0                          # stock SL in the same candle: SL taken
+    assert OB.option_trade(arrs(c, high=h, opn=o), stock, 5, 99.0, 0, 0.0, 100, target=0.2)["reason"] == "SL"
+
+
+def test_day_lock_skips_later_signals_once_closed_profit_reaches_2000():
+    c, h = flat(10.0), flat(10.1)
+    h[8] = 13.0                              # first call: +20% target at candle 8, 1000 qty -> about Rs 1,750+
+    first = {"symbol": "A", "date": "2026-11-10", "slot": 5, "strike": 100.0, "spot": 100.0, "stock_sl": 99.0,
+             "stock_c": np.array(flat(100.0)), "ce": arrs(c, high=h), "lot": 1200, "stock_pnl": 0}
+    later = first | {"symbol": "B", "slot": 10}
+    early = first | {"symbol": "C", "slot": 7}                      # entered before the first one closed
+    ctx = [first, early, later]
+    rule = {"look": 0, "start": 0.0, "target": 0.2}
+    assert OB.option_trade(first["ce"], first["stock_c"], 5, 99.0, 0, 0.0, 1200, 0.2)["pnl"] >= OB.DAY_LOCK
+    assert len(OB.simulate(ctx, ["2026-11-10"], rule)["trades"]) == 3
+    locked = OB.simulate(ctx, ["2026-11-10"], rule | {"lock": OB.DAY_LOCK})["trades"]
+    assert [t["symbol"] for t in locked] == ["A", "C"]
+    assert "Rs 2,000" in OB.label(rule | {"lock": OB.DAY_LOCK}) and len(OB.RULES) == 12
+
+
 def opt_rows(day, strike_by_slot, price, offset="ATM", t0=None):
     t0 = t0 or int(pd.Timestamp(day + " 09:15", tz="Asia/Kolkata").timestamp())
     rows = []

@@ -6,6 +6,9 @@ that 15-minute close, and judges what happened:
   SL: the stock closes below its breakout candle's low: the call is sold at that 15-minute close.
   Trailing SL on the call: under the lowest low of the last 1 or 2 finished call candles; it only moves up.
      Tested from the entry, and only after the call is up 20%. Also tested with no trailing SL.
+  Fixed target instead: sell when the call is up 20%, 30% or 50% from the entry (stock SL still on).
+  Day profit lock: once the day's closed trades make Rs 2,000 (1 lot, after costs), no new trade that day.
+     Tested on the stock-SL-only exit and on each fixed target.
   Anything still open is sold at the 15:15 close.
 Costs: 1% of the premium lost to the bid-ask spread on each side, Rs 20 brokerage an order, STT 0.1% of the
 sell premium, NSE charges 0.03503%, SEBI Rs 10 a crore, stamp duty 0.003% on the buy, GST 18% on brokerage and
@@ -49,7 +52,11 @@ GIVE_UP = 25                                              # this many errors in 
 SPREAD = 0.01                                             # share of the premium lost on each side
 BROKERAGE, STT, NSE_FEE, SEBI_FEE, STAMP, GST = 20.0, 0.001, 0.0003503, 1e-6, 0.00003, 0.18
 RULES = [{"look": 0, "start": 0.0}, {"look": 1, "start": 0.0}, {"look": 1, "start": 0.2},
-         {"look": 2, "start": 0.0}, {"look": 2, "start": 0.2}]
+         {"look": 2, "start": 0.0}, {"look": 2, "start": 0.2},
+         {"look": 0, "start": 0.0, "target": 0.2}, {"look": 0, "start": 0.0, "target": 0.3},
+         {"look": 0, "start": 0.0, "target": 0.5}]
+DAY_LOCK = 2000                                           # Rs: once the day's closed P&L reaches this, no new trade
+RULES += [r | {"lock": DAY_LOCK} for r in RULES if not r["look"]]
 NOT_TESTED = ["the lot size on each past date (today's lot size is used for every trade)",
               "the real bid-ask spread (a flat 1% of the premium a side stands in for it)",
               "a call that went more than 3 strikes in the money (Dhan gives ATM+-3 only; such trades are counted)"]
@@ -96,8 +103,11 @@ def pick_strike(grid: dict, day: str, k: int, spot: float) -> float | None:
     return min(have, key=lambda s: (abs(s - spot), s)) if have else None
 
 
-def option_trade(ce, stock_c, k: int, stock_sl: float, look: int, start: float, lot: int) -> dict | None:
-    """One call trade from the close of candle k. ce = (O, H, L, C) of the call, stock_c = the stock's closes."""
+def option_trade(ce, stock_c, k: int, stock_sl: float, look: int, start: float, lot: int,
+                 target: float = 0.0) -> dict | None:
+    """One call trade from the close of candle k. ce = (O, H, L, C) of the call, stock_c = the stock's closes.
+    target > 0: sell when the call's high reaches entry * (1 + target), at the open if it opens above it.
+    When the stock SL and the target fall in the same candle, the SL is taken (which came first is not known)."""
     o, h, l, c = ce
     if math.isnan(c[k]) or c[k] <= 0:
         return None
@@ -116,6 +126,9 @@ def option_trade(ce, stock_c, k: int, stock_sl: float, look: int, start: float, 
             break
         if not math.isnan(stock_c[s]) and stock_c[s] < stock_sl:
             px, why, at = c[s], "SL", s
+            break
+        if target and h[s] >= raw * (1 + target):
+            px, why, at = max(o[s], raw * (1 + target)), "TARGET", s
             break
         top = max(top, h[s])
         if look and top >= raw * (1 + start):             # the trailing SL only moves up
@@ -141,7 +154,12 @@ def v2_rules(path: Path = V2) -> dict | None:
 
 
 def label(r: dict) -> str:
+    lock = f" + stop for the day at Rs {r['lock']:,} profit" if r.get("lock") else ""
+    if r.get("target"):
+        return f"Fixed target: sell when the call is up {r['target']:.0%}" + lock
     if not r["look"]:
+        if lock:
+            return "Stock SL only" + lock
         return "Stock SL only, no trailing SL"
     base = f"Trailing SL under the low of the last {r['look']} call candle{'s' if r['look'] > 1 else ''}"
     return base + (" from the entry" if not r["start"] else f" once the call is up {r['start']:.0%}")
@@ -181,9 +199,16 @@ def prepare(sel: pd.DataFrame, load_stock, load_opt, lots: dict) -> tuple[list, 
 
 
 def simulate(ctx: list, dates: list, rule: dict) -> dict:
-    trades = []
+    """ctx is sorted by date and slot. With a day lock, a signal is skipped once the trades of that day that had
+    already closed by its entry candle add up to the lock or more."""
+    trades, lock = [], rule.get("lock") or 0
     for x in ctx:
-        t = option_trade(x["ce"], x["stock_c"], x["slot"], x["stock_sl"], rule["look"], rule["start"], x["lot"])
+        if lock:
+            done = sum(t["pnl"] for t in trades if t["date"] == x["date"] and t["slot_out"] <= x["slot"])
+            if done >= lock:
+                continue
+        t = option_trade(x["ce"], x["stock_c"], x["slot"], x["stock_sl"], rule["look"], rule["start"], x["lot"],
+                         rule.get("target", 0.0))
         if t:
             trades.append(t | {"symbol": x["symbol"], "date": x["date"], "slot": x["slot"], "strike": x["strike"],
                                "spot": x["spot"], "lot": x["lot"], "stock_pnl": x["stock_pnl"], "days": 1,
@@ -241,7 +266,7 @@ def show(rep: dict) -> None:
           f"Chosen on {rep['train_from']} to {rep['train_to']}, judged on {rep['test_from']} to {rep['test_to']}.")
     for r in rep["rows"]:
         tr, te = r["train"], r["test"]
-        print(f"    {r['label']:<62} 18 months: PF {pf(tr['profit_factor']):>5}, P&L {tr['total_pnl']:>9,} | "
+        print(f"    {r['label']:<80} 18 months: PF {pf(tr['profit_factor']):>5}, P&L {tr['total_pnl']:>9,} | "
               f"unseen: {te['trades']:>3} trades, PF {pf(te['profit_factor']):>5}, P&L {te['total_pnl']:,}")
     b = rep["rows"][rep["chosen"]]
     tr, te = b["train"], b["test"]
