@@ -47,7 +47,7 @@ elif ! grep -q '^DHAN_ACCESS_TOKEN=.' /etc/stockdesk/env; then
   read -s -p "Dhan Access Token: " TOK; echo
   printf "DHAN_CLIENT_ID=%s\nDHAN_ACCESS_TOKEN=%s\nTOKEN_UPDATED=%s\n" "$CID" "$TOK" "$(date '+%Y-%m-%d %H:%M')" >> /etc/stockdesk/env
 fi
-for f in run_daily.sh run_live.sh run_weekly.sh run_sltest.sh run_sectortest.sh run_intradaytest.sh run_breakouttest.sh run_breakout2test.sh run_optioncheck.sh run_frames.sh; do
+for f in run_daily.sh run_live.sh run_weekly.sh run_sltest.sh run_sectortest.sh run_intradaytest.sh run_breakouttest.sh run_breakout2test.sh run_optioncheck.sh run_optiontest.sh run_frames.sh; do
   sed -i 's/\r$//' $APP/$f
   chmod +x $APP/$f
 done
