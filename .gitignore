@@ -1,5 +1,6 @@
 cache/
 intraday_cache/
+option_cache/
 logs/
 reports/
 venv/
