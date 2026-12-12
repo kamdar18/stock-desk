@@ -383,7 +383,8 @@ def fetch_prices(syms, fno_ids=()):
 def api_status():
     f = APP_DIR / "reports" / "latest.json"
     t = json.loads(f.read_text(encoding="utf-8")).get("time") if f.exists() else None
-    return {"busy": running(), "scan": t}
+    slt = load_json("sl_study.json") or {}
+    return {"busy": running(), "scan": t, "slt": slt.get("time")}
 
 
 @app.get("/api/prices")
@@ -540,7 +541,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  </div></div></header>
 <main class="wrap">
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
-<div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan in progress — takes 5–8 minutes. New results will be offered here when ready.</div>
+<div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
 <nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
 
@@ -910,10 +911,11 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   window.addEventListener('hashchange',show); show();
 })();
 (function(){
-  var shown={{ (rep.time if rep else '')|tojson }}, busy={{ 'true' if busy else 'false' }};
+  var shown={{ (rep.time if rep else '')|tojson }}, busy={{ 'true' if busy else 'false' }}, slt={{ (slt.time if slt else '')|tojson }};
   function poll(){
     fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
       document.getElementById('busyNote').style.display=j.busy?'flex':'none';
+      if(!j.busy&&(busy||(j.slt&&j.slt!==slt))){location.reload();return}   // a run that was going when the page opened is done
       if(j.scan&&j.scan!==shown&&!j.busy){document.getElementById('readyNote').style.display='flex'}
       setTimeout(poll, j.busy?20000:120000);
     }).catch(function(){setTimeout(poll,60000)});
