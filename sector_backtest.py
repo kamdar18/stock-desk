@@ -311,7 +311,7 @@ def build_report(data: dict, sector_of: dict, nifty: pd.DataFrame) -> dict:
     return {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "train_from": start, "train_to": cut,
             "test_from": cut, "test_to": end, "stocks": len(pr["syms"]), "pass": ok, "verdict": why,
             "chosen": i, "rows": rows, "checks": checks, "old_rules": old_rules(),
-            "test_trades": test_trades[::-1], "not_tested": NOT_TESTED,
+            "test_trades": test_trades[::-1], "not_tested": NOT_TESTED, "all_trades": sims[i]["trades"],
             "rules_note": __doc__.split("Walk-forward")[0].strip()}
 
 
