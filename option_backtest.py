@@ -10,7 +10,8 @@ that 15-minute close, and judges what happened:
 Costs: 1% of the premium lost to the bid-ask spread on each side, Rs 20 brokerage an order, STT 0.1% of the
 sell premium, NSE charges 0.03503%, SEBI Rs 10 a crore, stamp duty 0.003% on the buy, GST 18% on brokerage and
 charges. P&L is for 1 lot at today's lot size (lot sizes were different in the past).
-Option candles: Dhan's expired options data (nearest month, ATM to 3 strikes around it), saved in option_cache/.
+Option candles: Dhan's expired options data (nearest month, ATM to 3 strikes around it), one day a request (Dhan
+refuses longer ranges for this data), only on signal days, saved in option_cache/.
 
 Walk-forward as before: the trailing rule is chosen on 18 months and judged on the last 6 months that were not
 used to choose. PASS only with 40+ unseen trades and profit factor above 1.2. The stock trade on the same
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta
@@ -41,7 +43,9 @@ OUT = HERE / "reports" / "option_backtest.json"
 V2 = HERE / "reports" / "breakout_v2.json"
 CACHE = HERE / "option_cache"
 OFFSETS = ["ATM", "ATM-1", "ATM-2", "ATM-3", "ATM+1"]    # a call bought ATM goes in the money as the stock rises
-GAP = 0.3                                                 # seconds between Dhan calls
+GAP = 0.5                                                 # seconds between Dhan calls
+SHOW_ERRORS = 5                                           # first Dhan errors printed on screen
+GIVE_UP = 25                                              # this many errors in a row with no candles at all: stop
 SPREAD = 0.01                                             # share of the premium lost on each side
 BROKERAGE, STT, NSE_FEE, SEBI_FEE, STAMP, GST = 20.0, 0.001, 0.0003503, 1e-6, 0.00003, 0.18
 RULES = [{"look": 0, "start": 0.0}, {"look": 1, "start": 0.0}, {"look": 1, "start": 0.2},
@@ -143,8 +147,8 @@ def label(r: dict) -> str:
     return base + (" from the entry" if not r["start"] else f" once the call is up {r['start']:.0%}")
 
 
-def months_needed(sel: pd.DataFrame) -> list:
-    return sorted({(str(s), str(d)[:7]) for s, d in zip(sel["symbol"], sel["date"])})
+def days_needed(sel: pd.DataFrame) -> list:
+    return sorted({(str(s), str(d)[:10]) for s, d in zip(sel["symbol"], sel["date"])})
 
 
 def prepare(sel: pd.DataFrame, load_stock, load_opt, lots: dict) -> tuple[list, dict]:
@@ -164,15 +168,14 @@ def prepare(sel: pd.DataFrame, load_stock, load_opt, lots: dict) -> tuple[list, 
         for r in grp.itertuples(index=False):
             day, k = str(r.date), int(r.slot)
             d = at.get(day)
-            m = day[:7]
-            if m not in grids:
-                grids[m] = day_grid(load_opt(sym, m) or [])
-            strike = pick_strike(grids[m], day, k, float(C[d, k])) if d is not None else None
+            if day not in grids:
+                grids[day] = day_grid(load_opt(sym, day) or [])
+            strike = pick_strike(grids[day], day, k, float(C[d, k])) if d is not None else None
             if strike is None:
                 miss["no option candles"] += 1
                 continue
             ctx.append({"symbol": sym, "date": day, "slot": k, "strike": strike, "spot": round(float(C[d, k]), 2),
-                        "stock_sl": float(r.sl), "stock_c": C[d], "ce": grids[m][(day, strike)], "lot": lots[sym],
+                        "stock_sl": float(r.sl), "stock_c": C[d], "ce": grids[day][(day, strike)], "lot": lots[sym],
                         "stock_pnl": int(r.stock_pnl)})
     return sorted(ctx, key=lambda x: (x["date"], x["slot"], x["symbol"])), miss
 
@@ -256,51 +259,90 @@ def show(rep: dict) -> None:
 
 
 # ---------------------------------------------------------------- Dhan data
-def cache_file(sym: str, month: str, offset: str) -> Path:
-    return CACHE / f"{sym.replace('&', '_')}_{month}_{offset}.json"
+def cache_file(sym: str, day: str, offset: str) -> Path:
+    return CACHE / f"{sym.replace('&', '_')}_{day}_{offset}.json"
 
 
-def load_opt(sym: str, month: str) -> list:
+def load_opt(sym: str, day: str) -> list:
     rows = []
     for off in OFFSETS:
         try:
-            rows += json.loads(cache_file(sym, month, off).read_text(encoding="utf-8")).get("rows") or []
+            rows += json.loads(cache_file(sym, day, off).read_text(encoding="utf-8")).get("rows") or []
         except (OSError, ValueError):
             pass
     return rows
 
 
-def fetch_month(api, sym: str, sec_id: str, month: str, sleep=time.sleep, today: date | None = None) -> int:
-    """Save the call candles of one stock for one month, for each offset not saved yet. Returns Dhan calls made."""
+def clean_cache() -> int:
+    """Delete saved Dhan errors and the old month files (Dhan refused every month request), so they are asked again."""
+    gone = 0
+    for f in CACHE.glob("*.json"):
+        old = re.search(r"_\d{4}-\d{2}_ATM", f.name) is not None
+        try:
+            bad = "error" in json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            bad = True
+        if old or bad:
+            f.unlink(missing_ok=True)
+            gone += 1
+    return gone
+
+
+def fetch_day(api, sym: str, sec_id: str, day: str, sleep=time.sleep) -> tuple[int, int, list]:
+    """Save the call candles of one stock for one day, for each offset not saved yet.
+    Returns (Dhan calls, candles saved, errors). Errors are not saved: the next run asks again."""
     from dhan_api import DhanError
-    first = date.fromisoformat(month + "-01")
-    nxt = (first + timedelta(days=32)).replace(day=1)
-    end = min(nxt, (today or date.today()) + timedelta(days=1))
-    calls = 0
+    nxt = str(date.fromisoformat(day) + timedelta(days=1))
+    calls, got, errors = 0, 0, []
     for off in OFFSETS:
-        f = cache_file(sym, month, off)
+        f = cache_file(sym, day, off)
         if f.exists():
             continue
-        b = OC.body(sec_id, str(first), off, "CALL", 1)
-        b["toDate"] = str(end)
+        b = OC.body(sec_id, day, off, "CALL", 1)
+        b["toDate"] = nxt
         for attempt in range(4):
             calls += 1
             sleep(GAP)
             try:
                 rows = OC.parse(api._post("/charts/rollingoption", b), "CALL", off)
                 f.write_text(json.dumps({"rows": rows}), encoding="utf-8")
+                got += len(rows)
                 break
             except DhanError as e:
                 msg = str(e).lower()
-                if ("429" in msg or "rate" in msg or "too many" in msg) and attempt < 3:
+                if ("429" in msg or "rate" in msg or "too many" in msg or "dh-904" in msg) and attempt < 3:
                     sleep(5 * (attempt + 1))
                     continue
-                f.write_text(json.dumps({"rows": [], "error": str(e)[:200]}), encoding="utf-8")
+                errors.append(f"{sym} {day} {off}: {str(e)[:120]}")
                 break
-            except Exception as e:                      # network: not saved, tried again next run
-                print(f"  {sym} {month} {off}: {str(e)[:80]}")
+            except Exception as e:                      # network: tried again next run
+                errors.append(f"{sym} {day} {off}: {str(e)[:120]}")
                 break
-    return calls
+    return calls, got, errors
+
+
+def fetch_all(api, todo: list, ids: dict, sleep=time.sleep, say=print) -> dict:
+    """Fetch every (stock, day) in todo, with progress, the first errors on screen, and a stop if Dhan only says no."""
+    done = {"days": 0, "calls": 0, "candles": 0, "errors": 0, "stopped": False}
+    row = 0                                             # errors in a row while no candle has come yet
+    for n, (s, d) in enumerate(todo, 1):
+        if s in ids:
+            calls, got, errs = fetch_day(api, s, ids[s], d, sleep)
+            done["calls"] += calls
+            done["candles"] += got
+            for e in errs:
+                if done["errors"] < SHOW_ERRORS:
+                    say(f"  Dhan error: {e}")
+                done["errors"] += 1
+            row = 0 if (got or done["candles"]) else row + len(errs)
+            if row >= GIVE_UP:
+                say(f"  {row} Dhan errors in a row and no candles yet: rokyu. Upar ni error juo.")
+                done["stopped"] = True
+                break
+        done["days"] = n
+        if n % 25 == 0 or n == len(todo):
+            say(f"  option data {n}/{len(todo)} divas, {done['candles']} candles, {done['errors']} errors")
+    return done
 
 
 def main(fetch: bool = True):
@@ -348,22 +390,26 @@ def main(fetch: bool = True):
         tab[k] = tab[k].astype("category")
     tab = B2.mark_sector(tab, moves, ds.SECTOR_OF)
     sel = B2.taken(tab, {k: v2[k] for k in ("bars", "width", "sector", "filters")})
-    need = months_needed(sel)
+    need = days_needed(sel)
     CACHE.mkdir(exist_ok=True)
-    todo = [(s, m) for s, m in need if any(not cache_file(s, m, o).exists() for o in OFFSETS)]
+    gone = clean_cache()
+    if gone:
+        print(f"  {gone} juni error/mahina files option_cache mathi kadhi.")
+    todo = [(s, d) for s, d in need if any(not cache_file(s, d, o).exists() for o in OFFSETS)]
     if fetch and todo:
         from dhan_api import DhanData
         api = DhanData()
-        print(f"  {len(sel)} signal, {len(need)} stock-mahina; {len(todo)} no option data Dhan mathi lavu chu "
-              f"(~{len(todo) * len(OFFSETS) * GAP / 60 + 1:.0f}+ minute). Ctrl+C dabavo to pan chale: fari chalavta aagal vadhshe.")
+        print(f"  {len(sel)} signal, {len(need)} stock-divas; {len(todo)} no option data Dhan mathi lavu chu "
+              f"(~{len(todo) * len(OFFSETS) * (GAP + 0.4) / 60 + 1:.0f} minute). Ctrl+C dabavo to pan chale: "
+              f"fari chalavta aagal vadhshe.")
         try:
-            for n, (s, m) in enumerate(todo, 1):
-                if s in ids:
-                    fetch_month(api, s, ids[s], m)
-                if n % 25 == 0 or n == len(todo):
-                    print(f"  option data {n}/{len(todo)}...")
+            done = fetch_all(api, todo, ids)
         except KeyboardInterrupt:
             sys.exit("\nRokyu. Atla sudhi no data save che: fari e j command chalavo.")
+        if done["errors"]:
+            print(f"  {done['errors']} request ma Dhan error: e save nathi thai, fari chalavta fari mangshe.")
+        if done["stopped"]:
+            sys.exit("Dhan option data nathi aapto: upar ni error mokalo.")
     rep = build_report(tab, sorted(dates), v2, load_stock, load_opt, lots)
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(rep, default=str, indent=1), encoding="utf-8")
