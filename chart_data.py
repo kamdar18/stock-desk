@@ -20,8 +20,9 @@ SOURCES = {
     "intraday": {"report": "intraday_backtest.json", "label": "15-min backtest"},
     "daily": {"report": "sector_backtest.json", "label": "Daily backtest"},
     "breakout": {"report": "breakout_backtest.json", "label": "Range breakout backtest"},
+    "breakout2": {"report": "breakout_v2.json", "label": "Range breakout v2 backtest"},
 }
-INTRADAY = {"intraday", "breakout"}             # sources on 15-minute candles
+INTRADAY = {"intraday", "breakout", "breakout2"}             # sources on 15-minute candles
 OPEN_MIN = 9 * 60 + 15
 
 
@@ -113,7 +114,7 @@ def trade_marks(t: dict, src: str) -> dict:
         out["legs"] = [dict(l, t=slot_time(t["date"], int(l.get("slot", 0)))) for l in t.get("legs") or []]
         sign = -1 if t.get("side") == "short" else 1
         risk = abs(entry - sl)
-        out["targets"] = [round(entry + sign * k * risk, 2) for k in t.get("targets_r") or (1, 2, 3)]
+        out["targets"] = [round(entry + sign * k * risk, 2) for k in (t["targets_r"] if "targets_r" in t else (1, 2, 3))]
     else:
         out["side"] = "long"
         out["t_entry"] = day_time(t["date"])
