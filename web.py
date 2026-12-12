@@ -108,9 +108,9 @@ def running():
     return RUN_FLAG.exists() and time.time() - RUN_FLAG.stat().st_mtime < 1500
 
 
-def _bg_run():
+def _bg_run(script: str = "run_daily.sh"):
     with _run_lock:
-        subprocess.run(["/bin/bash", str(APP_DIR / "run_daily.sh")], cwd=APP_DIR)
+        subprocess.run(["/bin/bash", str(APP_DIR / script)], cwd=APP_DIR)
 
 
 def en_mood(m):
@@ -716,6 +716,20 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <td data-l="Unseen drawdown" class="r num neg">{{ r.test.max_dd|inr }}</td>
 <td>{% if loop.index0 > 0 %}<form method="post" action="/rules/use"><input type="hidden" name="i" value="{{ loop.index0 }}"><button class="btn {{ 'primary' if loop.index0 == sc.suggest else '' }}">Use</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>{% endif %}
+<div class="sh" style="margin-top:4px"><h2>Stop-loss test</h2><p>Same entries, ₹1,000 risk and 2× target for every SL{% if slt %} · best picked on the older data (to {{ slt.train_to }}), then checked on {{ slt.test_from }} to {{ slt.to }} · run {{ slt.time }}{% endif %}</p></div>
+{% if slt %}{% for b in slt.bases %}<div class="meta" style="margin:6px 2px"><b>{{ b.label }}</b></div>
+<div class="why {{ 'pos' if b.proven is not none else 'mut' }}" style="margin-bottom:8px">{{ b.verdict }}</div>
+<div class="tbl" style="margin-bottom:10px"><table><thead><tr><th>Stop loss</th><th class="r">Trades · win</th><th class="r">P&amp;L</th><th class="r">Max drawdown</th><th class="r">SL · target · time</th><th class="r">Last 6 months P&amp;L</th></tr></thead><tbody>
+{% for r in b.rows %}<tr><td><b>{{ r.label }}</b>{% if loop.index0 == b.best %} <span class="badge {{ 'buy' if b.proven is not none else 'watch' }}">best on older data</span>{% endif %}<div class="dim" style="font-size:11.5px">avg SL {{ r.avg_risk_pct if r.avg_risk_pct is not none else '–' }}% below entry</div></td>
+<td data-l="Trades · win" class="r num">{{ r.trades }} · {{ r.win_rate if r.win_rate is not none else '–' }}%</td>
+<td data-l="P&amp;L" class="r num {{ 'pos' if r.total_pnl>=0 else 'neg' }}">{{ r.total_pnl|inr }}</td>
+<td data-l="Max drawdown" class="r num neg">{{ r.max_dd|inr }}</td>
+<td data-l="SL · target · time" class="r num">{{ r.by.get('SL', 0) }} · {{ r.by.get('TARGET', 0) }} · {{ r.by.get('TIME', 0) }}</td>
+<td data-l="Last 6 months P&amp;L" class="r num {{ 'pos' if r.test.total_pnl>=0 else 'neg' }}">{{ r.test.total_pnl|inr }}</td></tr>{% endfor %}
+</tbody></table></div>{% endfor %}
+<div class="dim" style="font-size:11.5px;margin-bottom:8px">{{ slt.notes|join(' ') }} Paper trading and the live scan keep the SL in use now.</div>
+{% else %}<div class="empty" style="margin-bottom:8px">Not run yet. It runs every Saturday at 9 AM, or press the button (takes a few minutes).</div>{% endif %}
+<form method="post" action="/backtest/sl-test" style="margin-bottom:14px"><button class="btn" {{ 'disabled' if busy else '' }}>{{ 'Running…' if busy else 'Run stop-loss test now' }}</button></form>
 <div class="why mut" style="margin-bottom:12px">Rules in use: {% if rules_ov %}<b>{{ rules_ov.label }}</b>, approved {{ rules_ov.approved_at }}{% else %}default{% endif %} · pick score cut {{ min_score|int }} · max {{ max_new|int }} new a day · room to resistance {{ min_rr }}R · {{ hold_days }} days · Nifty filter {{ 'on' if nifty_filter else 'off' }} · {{ setup }} setup. Changes start with the next scan.
 {% if rules_ov %}<form method="post" action="/rules/default" style="margin-top:6px"><button class="btn">Back to default rules</button></form>{% endif %}</div>
 {% if bt.path %}<div class="card" style="margin-bottom:12px"><div class="meta" style="margin-bottom:6px">Account value · low {{ bt.lo|inr }} · high {{ bt.hi|inr }}</div>
@@ -928,7 +942,7 @@ def home():
                                   tg_on=T.configured(read_env()), al=load_json("alerts_state.json"),
                                   trail_start=R.TRAIL_START, opt_target=R.OPT_TARGET, opt_sl_pct=R.OPT_SL_PCT,
                                   min_score=R.MIN_SCORE, max_new=R.MAX_NEW_PER_DAY, min_rr=R.MIN_RR_RESIST,
-                                  nifty_filter=R.NIFTY_FILTER, rules_ov=R.override_info(), sc=load_json("selfcheck.json"),
+                                  nifty_filter=R.NIFTY_FILTER, rules_ov=R.override_info(), sc=load_json("selfcheck.json"), slt=load_json("sl_study.json"),
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
@@ -966,6 +980,15 @@ def paper_resume():
     import swing
     swing.guard_resume()
     return redirect("/")
+
+
+@app.post("/backtest/sl-test")
+def sl_test_now():
+    """Stop-loss test now, in the background (also runs by itself every Saturday 9 AM)."""
+    if not running():
+        threading.Thread(target=_bg_run, args=("run_sltest.sh",), daemon=True).start()
+        time.sleep(0.5)
+    return redirect("/#backtest")
 
 
 @app.post("/run")
