@@ -871,7 +871,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="tab" id="tab-chart">
 <div class="sh"><h2>Backtest on a chart</h2><p>Where the backtest bought and sold, with stop-loss and targets, so you can see where the rules worked and where they failed</p></div>
 <div class="slctl">
- <div class="seg" id="chSrc"><button type="button" data-src="intraday">15-min backtest</button><button type="button" data-src="daily">Daily backtest</button></div>
+ <div class="seg" id="chSrc"><button type="button" data-src="intraday">15-min backtest</button><button type="button" data-src="daily">Daily backtest</button><button type="button" data-src="breakout">Range breakout</button></div>
  <select id="chSym" aria-label="Stock"><option value="">Pick a stock</option></select>
  <span class="mut" id="chInfo" style="font-size:12px"></span>
 </div>
@@ -1201,7 +1201,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 (function(){
   var tab=document.getElementById('tab-chart'); if(!tab)return;
   var st={src:'intraday',sym:''}, chart=null, series=null, lines=[], data=null, libLoading=false;
-  try{var sv=JSON.parse(localStorage.getItem('btchart')||'{}'); if(sv.src==='daily')st.src='daily'; if(sv.sym)st.sym=sv.sym}catch(e){}
+  try{var sv=JSON.parse(localStorage.getItem('btchart')||'{}'); if(sv.src==='daily'||sv.src==='breakout')st.src=sv.src; if(sv.sym)st.sym=sv.sym}catch(e){}
   function keep(){try{localStorage.setItem('btchart',JSON.stringify(st))}catch(e){}}
   var box=document.getElementById('chBox'), sel=document.getElementById('chSym'), msg=document.getElementById('chMsg'), list=document.getElementById('chList'), info=document.getElementById('chInfo');
   function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -1218,7 +1218,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     if(chart)return;
     chart=LightweightCharts.createChart(box,{autoSize:true,layout:{background:{color:'transparent'},textColor:'#cbd5e1'},
       grid:{vertLines:{color:'#1e293b'},horzLines:{color:'#1e293b'}},rightPriceScale:{borderColor:'#334155'},
-      timeScale:{borderColor:'#334155',timeVisible:st.src==='intraday',secondsVisible:false}});
+      timeScale:{borderColor:'#334155',timeVisible:st.src!=='daily',secondsVisible:false}});
     series=chart.addCandlestickSeries({upColor:'#22c55e',downColor:'#f43f5e',borderVisible:false,wickUpColor:'#22c55e',wickDownColor:'#f43f5e'});
   }
   function clearLines(){lines.forEach(function(l){series.removePriceLine(l)});lines=[]}
@@ -1235,10 +1235,10 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     clearLines();
     var day=86400, from, to;
     var last=(t.legs&&t.legs.length)?t.legs[t.legs.length-1].t:t.t_entry;
-    if(data.src==='intraday'){from=t.t_entry-day-3600*6;to=last+3600*3}else{from=t.t_entry-40*day;to=last+20*day}
+    if(data.src!=='daily'){from=t.t_entry-day-3600*6;to=last+3600*3}else{from=t.t_entry-40*day;to=last+20*day}
     chart.timeScale().setVisibleRange({from:from,to:to});
     var add=function(p,c,title,style){if(p!=null)lines.push(series.createPriceLine({price:+p,color:c,lineWidth:1,lineStyle:style,axisLabelVisible:true,title:title}))};
-    add(t.entry,'#93c5fd','Entry',0); add(t.sl,'#f43f5e','SL',2);
+    add(t.entry,'#93c5fd','Entry',0); add(t.sl,'#f43f5e','SL',2); add(t.range_hi,'#f59e0b','Range high',1);
     (t.targets||[]).forEach(function(p,i){add(p,'#22c55e','T'+(i+1),2)});
   }
   function table(){
@@ -1255,7 +1255,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     [].forEach.call(document.querySelectorAll('#chSrc button'),function(b){b.classList.toggle('on',b.dataset.src===j.src)});
     sel.innerHTML='<option value="">Pick a stock ('+j.stocks.length+' with trades)</option>'+j.stocks.map(function(s){return '<option value="'+esc(s.symbol)+'"'+(s.symbol===j.symbol?' selected':'')+'>'+esc(s.symbol)+' · '+s.trades+' trades · '+s.wins+' wins · '+inr(s.pnl)+'</option>'}).join('');
     info.textContent=j.time?'Backtest run '+j.time:'';
-    if(!j.ready){box.style.display='none';list.innerHTML='';msg.textContent='Run the '+j.label.toLowerCase()+' once more on the server so it saves every trade (see the steps in the README). Then the stocks appear here.';return}
+    if(!j.ready){box.style.display='none';list.innerHTML='';msg.textContent=(j.src==='breakout'?'Run the range breakout backtest on the server (run_breakouttest.sh, see the README).':'Run the '+j.label.toLowerCase()+' once more on the server so it saves every trade (see the steps in the README).')+' Then the stocks appear here.';return}
     msg.textContent='';
     if(!j.symbol){box.style.display='none';list.innerHTML='';msg.textContent='Pick a stock to see its trades on the chart.';return}
     if(!j.candles.length){box.style.display='none';msg.textContent='No saved candles for '+j.symbol+' on the server.';table();return}

@@ -19,7 +19,9 @@ REPORTS = HERE / "reports"
 SOURCES = {
     "intraday": {"report": "intraday_backtest.json", "label": "15-min backtest"},
     "daily": {"report": "sector_backtest.json", "label": "Daily backtest"},
+    "breakout": {"report": "breakout_backtest.json", "label": "Range breakout backtest"},
 }
+INTRADAY = {"intraday", "breakout"}             # sources on 15-minute candles
 OPEN_MIN = 9 * 60 + 15
 
 
@@ -105,13 +107,13 @@ def trade_marks(t: dict, src: str) -> dict:
     """One trade with chart times added: entry time, each exit leg's time, and its target prices."""
     out = dict(t)
     entry, sl = float(t["entry"]), float(t["sl"])
-    if src == "intraday":
+    if src in INTRADAY:
         out["t_entry"] = slot_time(t["date"], int(t.get("at") or 0))
         out["t_signal"] = slot_time(t["date"], int(t.get("slot") or 0))
         out["legs"] = [dict(l, t=slot_time(t["date"], int(l.get("slot", 0)))) for l in t.get("legs") or []]
         sign = -1 if t.get("side") == "short" else 1
         risk = abs(entry - sl)
-        out["targets"] = [round(entry + sign * k * risk, 2) for k in (1, 2, 3)]
+        out["targets"] = [round(entry + sign * k * risk, 2) for k in t.get("targets_r") or (1, 2, 3)]
     else:
         out["side"] = "long"
         out["t_entry"] = day_time(t["date"])
@@ -131,7 +133,7 @@ def build(src: str, sym: str, rep: dict | None = None, df=None) -> dict:
     if not sym:
         return out
     if df is None:
-        df = intraday_df(sym) if src == "intraday" else daily_df(sym)
-    out["candles"] = candles_from(df, src == "intraday")
+        df = intraday_df(sym) if src in INTRADAY else daily_df(sym)
+    out["candles"] = candles_from(df, src in INTRADAY)
     out["trades"] = [trade_marks(t, src) for t in (rep or {}).get("all_trades") or [] if t.get("symbol") == sym]
     return out
