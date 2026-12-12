@@ -237,3 +237,25 @@ def test_tf_candles_tops_up_the_cache(tmp_path, monkeypatch):
     b = SL.tf_candles(None, "M&M", "1", today=date(2026, 12, 9), fetch=fake)
     assert calls[1][0] == date(2026, 12, 9) and len(b) == len(full)       # only the last day read again
     assert (tmp_path / "M_M.pkl").exists()
+
+
+CLOSE_STREAKS = {"as_of": "2026-12-11", "streak": {"TCS": 3, "SAIL": -2},
+                 "close": {"TCS": [100, 102, 100], "SAIL": [50, 49, 50], "INFY": [10, 10, 10]},
+                 "sector": META["sector"], "large": META["large"]}
+
+
+def test_no_live_prices_shows_the_last_close():
+    v = SL.build_view(None, CLOSE_STREAKS, table=True)
+    assert v["ready"] and v["source"] == "close" and v["date"] == "2026-12-11"
+    assert [r["symbol"] for r in v["adv"]] == ["TCS"] and v["adv"][0]["chg"] == 2.0 and v["adv"][0]["streak"] == 3
+    assert [r["symbol"] for r in v["dec"]] == ["SAIL"] and v["flat"] == 1
+    assert v["up15"] is None and v["down15"] is None
+    assert SL.build_view(None, CLOSE_STREAKS, ref="open")["adv"][0]["chg"] == 2.0
+
+
+def test_live_prices_win_over_the_close_when_they_are_newer_or_same_day():
+    f = day([("2026-12-14 09:20:05", {"TCS": q(101, 100, 100)})])
+    assert SL.build_view(f, CLOSE_STREAKS)["source"] == "live"
+    old = day([("2026-12-10 15:29:05", {"TCS": q(90, 100, 100)})])
+    assert SL.build_view(old, CLOSE_STREAKS)["source"] == "close"           # older than the last close
+    assert SL.build_view(None, {"as_of": "2026-12-11", "streak": {}})["ready"] is False   # old file without closes
