@@ -1003,7 +1003,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     h+=list.map(function(r){return '<tr><td><b>'+esc(r.symbol)+'</b></td><td class="r num">'+(r.ltp!=null?r.ltp.toFixed(2):'–')+'</td><td class="r num '+(r.chg>0?'pos':r.chg<0?'neg':'')+'">'+sg(r.chg)+'</td><td class="r num">'+vol(r.vol)+'</td><td class="r num">'+(r.rvol!=null?r.rvol+'x':'–')+'</td><td class="r">'+(chip(r.streak)||'–')+'</td><td class="r">'+(chip(r.s15,'15-minute')||'–')+'</td><td class="r">'+(tcount(r)||'–')+'</td></tr>'}).join('');
     return h+'</tbody></table></div>';
   }
-  function mover(m,lbl){return '<div><span class="mut">'+lbl+'</span><br>'+(m?'<b>'+esc(m.symbol)+'</b> <span class="'+(m.chg>0?'pos':'neg')+' num">'+sg(m.chg)+'</span> <span class="dim">'+esc(m.from)+'–'+esc(m.to)+'</span>':'<span class="dim">Not yet (needs 15 minutes of saved prices)</span>')+'</div>'}
+  function mover(m,lbl,close){return '<div><span class="mut">'+lbl+'</span><br>'+(m?'<b>'+esc(m.symbol)+'</b> <span class="'+(m.chg>0?'pos':'neg')+' num">'+sg(m.chg)+'</span> <span class="dim">'+esc(m.from)+'–'+esc(m.to)+'</span>':'<span class="dim">'+(close?'Fills in during market hours (9:15–3:30, Mon–Fri)':'Not yet (needs 15 minutes of saved prices)')+'</span>')+'</div>'}
   function paint(j){
     sel.innerHTML=j.groups.map(function(g){return '<option'+(g===j.group?' selected':'')+'>'+esc(g)+'</option>'}).join('');
     st.group=j.group;
@@ -1012,11 +1012,13 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     document.getElementById('slTopL').style.display=st.view==='table'?'none':'';
     document.getElementById('slTop').checked=!!j.top; last=j;
     if(!j.ready){document.getElementById('slTime').textContent='';
-      body.innerHTML='<div class="empty">No live prices saved yet. They are saved every minute in market hours (9:15–3:30, Mon–Fri).</div>';return}
-    document.getElementById('slTime').textContent='Prices at '+j.time.slice(11,16)+(j.date?' · '+j.date:'')+(j.open?'':' · market closed');
+      body.innerHTML='<div class="empty">No prices yet. Live prices are saved every minute in market hours (9:15–3:30, Mon–Fri), and the last close appears after the 3:45 PM scan.</div>';return}
+    var cl=j.source==='close';
+    document.getElementById('slTime').textContent=cl?'Last close · '+j.date+' · market closed':'Prices at '+j.time.slice(11,16)+(j.date?' · '+j.date:'')+(j.open?'':' · market closed');
     var h='<div style="font-size:13px"><span class="pos"><b>'+j.n_adv+'</b> up</span> · <span class="neg"><b>'+j.n_dec+'</b> down</span>'+(j.flat?' · <span class="mut">'+j.flat+' flat</span>':'')+(j.breadth!=null?' · <b>'+j.breadth+'%</b> of '+esc(j.group)+' up':'')+'</div>';
     h+='<div class="slbreadth"><i style="width:'+(j.breadth||0)+'%"></i></div>';
-    h+='<div class="slspot">'+mover(j.up15,'Fastest up (15 min)')+mover(j.down15,'Fastest down (15 min)')+'</div>';
+    if(cl)h+='<div class="why mut" style="margin:0 0 8px">Market closed: showing the close of '+esc(j.date)+'. Live prices start again at 9:15 on the next market day.</div>';
+    h+='<div class="slspot">'+mover(j.up15,'Fastest up (15 min)',cl)+mover(j.down15,'Fastest down (15 min)',cl)+'</div>';
     if(j.sectors.length){h+='<div class="mut" style="font-size:12px">Sectors by buying (median move · up/down). Tap one to open it.</div><div class="slsecs">'+
       j.sectors.map(function(s){return '<button type="button" class="chip '+(s.median>0?'ok':s.median<0?'no':'')+'" data-g="'+esc(s.name)+'">'+esc(s.name)+' '+sg(s.median)+' · '+s.adv+'/'+s.dec+'</button>'}).join('')+'</div>'}
     if(st.view==='table'&&j.rows)h+=table(j.rows);

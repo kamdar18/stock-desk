@@ -1,6 +1,7 @@
 """Stock list: the whole Nifty 500 at a glance, by group (sector), from Dhan's live quotes.
 
   * Advances / Declines: every stock in the group, % change from the previous close or from today's open.
+    With no live prices saved for the last trading day (weekend, holiday, before 9:15) it shows that day's close.
   * Breadth: how many in the group are up, and a sector ranking (which sector has the most buying).
   * Fastest up / down (15 min): the stock that moved most in the last 15 minutes, from saved live prices.
   * Streak: how many daily candles in a row closed green (close above open) or red, today's candle included,
@@ -261,19 +262,37 @@ def live_streaks(snapfile: dict, streakfile: dict | None) -> dict:
     return {s: add_candle(v, opens.get(s), last.get(s)) for s, v in base.items()}
 
 
+def close_snapfile(streakfile: dict | None) -> dict | None:
+    """The last daily close, shaped like a day of saved live prices, for when none are saved
+    (weekend, holiday, before the first minute of market). None when the streak file has no closes."""
+    sf = streakfile or {}
+    closes, day = sf.get("close") or {}, sf.get("as_of")
+    if not closes or not day:
+        return None
+    return {"date": day, "sector": sf.get("sector") or {}, "large": sf.get("large") or [],
+            "open": {s: v[0] for s, v in closes.items() if v[0]},
+            "prev": {s: v[2] for s, v in closes.items() if v[2]},
+            "snaps": [{"t": f"{day} 15:30:00", "ltp": {s: v[1] for s, v in closes.items() if v[1]}}]}
+
+
 def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL, ref: str = "prev",
                top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False) -> dict:
     """Everything the Stock list tab shows, as plain data. table=True also returns every row of the group
     (flat ones too) for the sortable table."""
     snapfile = snapfile or {}
     fr = (frames or {}).get("stocks") or {}
+    source = "live"
+    if not (snapfile.get("snaps")) or (snapfile.get("date") or "") < ((streakfile or {}).get("as_of") or ""):
+        cf = close_snapfile(streakfile)       # no live prices for the last trading day: show its close
+        if cf:
+            snapfile, source = cf, "close"
     snaps = snapfile.get("snaps") or []
     meta = {"sector": snapfile.get("sector") or {}, "large": snapfile.get("large") or []}
     out = {"groups": groups(meta), "group": group if group in groups(meta) else ALL, "ref": "open" if ref == "open" else "prev",
            "top": top, "ready": bool(snaps), "time": snaps[-1]["t"] if snaps else None, "date": snapfile.get("date"),
            "open": market_open(now), "streak_as_of": (streakfile or {}).get("as_of"),
            "adv": [], "dec": [], "flat": 0, "breadth": None, "sectors": [], "up15": None, "down15": None,
-           "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table)}
+           "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table), "source": source}
     if not snaps:
         return out
     last = snaps[-1]["ltp"]
@@ -400,13 +419,18 @@ def cmd_streaks():
         sys.exit("no daily candles")
     as_of = max(last, key=lambda d: len(last[d]))         # the day most stocks end on
     streak = {s: candle_streak(data[s].Open.tolist(), data[s].Close.tolist()) for s in last[as_of]}
+    close = {}
+    for s in last[as_of]:
+        df = data[s]
+        prev = float(df.Close.iloc[-2]) if len(df) > 1 else 0
+        close[s] = [round(float(df.Open.iloc[-1]), 2), round(float(df.Close.iloc[-1]), 2), round(prev, 2)]
     base = {}
     for s in last[as_of]:
         b = daily_bases([d.date() for d in data[s].index], data[s].Close.tolist())
         if b:
             base[s] = b
     _save(STREAK_FILE, {"as_of": as_of, "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "streak": streak,
-                        "base": base})
+                        "base": base, "close": close, "sector": meta["sector"], "large": meta["large"]})
     print(f"streaks saved for {len(streak)} stocks (daily candles to {as_of})")
 
 
