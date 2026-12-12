@@ -64,7 +64,8 @@ class DhanData:
 
     # ------------------------------------------------------------ quotes
     def quotes(self, eq_ids=(), fno_ids=(), idx_ids=()) -> dict:
-        """{(segment, security_id_str): {"ltp", "prev_close"}} for up to 1000 ids per segment."""
+        """{(segment, security_id_str): {"ltp", "prev_close", and "open" once the stock has traded today}}
+        for up to 1000 ids per segment."""
         body = {}
         for seg, ids in (("NSE_EQ", eq_ids), ("NSE_FNO", fno_ids), ("IDX_I", idx_ids)):
             ids = [int(x) for x in ids if str(x).strip().isdigit()][:1000]
@@ -80,8 +81,11 @@ class DhanData:
             for sid, v in (rows or {}).items():
                 ltp = (v or {}).get("last_price")
                 prev = ((v or {}).get("ohlc") or {}).get("close")
+                opn = ((v or {}).get("ohlc") or {}).get("open")
                 if ltp:
                     out[(seg, str(sid))] = {"ltp": float(ltp), "prev_close": float(prev) if prev else None}
+                    if opn:
+                        out[(seg, str(sid))]["open"] = float(opn)
         return out
 
     # ------------------------------------------------------------ option chain

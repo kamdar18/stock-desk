@@ -16,6 +16,8 @@ export PYTHONIOENCODING=utf-8
   echo "---- 15-day equity swing + options ----"
   ./venv/bin/python swing.py scan
   ./venv/bin/python swing.py paper
+  echo "---- stock list: daily green/red streak ----"
+  ./venv/bin/python stock_list.py streaks
   echo "---- swing backtest (athvadiye ek vaar) ----"
   ./venv/bin/python swing_backtest.py --if-stale
 } >> logs/daily.log 2>&1

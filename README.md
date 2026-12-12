@@ -5,6 +5,7 @@ Website 4 tab ma:
 | Tab | Shu batave |
 |---|---|
 | **Equity swing** | Nifty 200: 50 & 200 DMA upar, 20 EMA sudhi pullback, aaje bullish candle · sector Nifty karta majboot · 2 week ma kharab news nahi, 15 din ma results/event nahi · company (4 quarter profit, devu, promoter, pledge) · ₹1,000 risk, max ₹25,000/stock, 3-4 position, target 2× risk, qty = floor(1000 / (entry − SL)) |
+| **Stock list** | Nifty 500 ek najar ma, group pramane (All, Nifty 100, Nifty 100 bahar, ane darek sector jem ke Metals & Mining). % badlav **gai kaal na close** thi ke **aaj na open** thi (button). Be column: **Advances** (lila, count sathe) ane **Declines** (lal), "Top 5 only" no option. Breadth bar (group na ketla % stock upar), sector ranking (kaya sector ma sauthi vadhu kharidi; sector dabavo to e khule), **Fastest up / down (15 min)**: chhella 15 minute ma sauthi vadhu chadhyo / padyo stock. **Streak**: x5 = 5 daily candle satat lila (close open thi upar), lal chip = satat lal; bajar chalu hoy tyare aaj no candle pan ganay. Live bhav bajar vakhte dar minute save thay (`stock_list.py snap`, run_live.sh), streak 3:45 PM na scan pachhi (`stock_list.py streaks`). Aa list stock shodhva mate che, buy niyam nathi |
 | **Equity options** | Upar na BUY stock mate: F&O che ke nahi, lot size, ~15 din cover kare evi expiry na ATM / ITM call premium, 1 lot no kharcho = max nuksan, break-even, ₹1,000 niyam karta ketla gana |
 | **Paper trading** | Be alag ledger: **Equity** ane **Options**, darek nu potanu P&L. Live bhav, bhav vanchyo e samay, SL/target sudhi nu antar |
 | **Options paper niyam** | Ek same fakt **1 option trade** khulli (sauthi upar na rank valo setup, 1 lot ATM call). Stock SL ke target par jaay, 15 din thay, ke expiry no aagal no divas aave tyare option pan bandh. Vadhare khulla hoy to baaki na `CANCELLED` (P&L ₹0). Badalvu hoy to env ma `SWING_MAX_OPTIONS` |
@@ -67,6 +68,8 @@ ane `sudo -u stock ./venv/bin/python telegram_notify.py test` thi test karvu.
 tail -n 50 /opt/stockdesk/logs/live.log      # live alert no log
 tail -n 50 /opt/stockdesk/logs/weekly.log    # weekly report no log
 cd /opt/stockdesk && sudo -u stock ./venv/bin/python swing_backtest.py      # backtest atyare j
+cd /opt/stockdesk && sudo -u stock ./venv/bin/python stock_list.py snap --force   # Stock list na bhav atyare j
+cd /opt/stockdesk && sudo -u stock ./venv/bin/python stock_list.py streaks        # Stock list streak atyare j
 cd /opt/stockdesk && sudo -u stock ./run_weekly.sh                          # weekly report atyare j
 ```
 

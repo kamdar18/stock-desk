@@ -379,6 +379,18 @@ def fetch_prices(syms, fno_ids=()):
         return out
 
 
+@app.get("/api/stocklist")
+def api_stocklist():
+    """Stock list tab: saved live prices (stock_list.py snap) + daily streaks (stock_list.py streaks). No Dhan call here."""
+    import stock_list as SL
+    try:
+        top = max(0, min(int(request.args.get("top", "0")), 50))
+    except ValueError:
+        top = 0
+    return SL.build_view(load_json("stock_list_snaps.json"), load_json("stock_list_streaks.json"),
+                         request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top)
+
+
 @app.get("/api/status")
 def api_status():
     f = APP_DIR / "reports" / "latest.json"
@@ -509,6 +521,22 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
 .pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
 .dists{display:block;font-size:11.5px;margin-top:2px}
+.slctl{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.slctl select{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:9px 10px;font:600 13.5px Inter,sans-serif;min-height:40px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{background:var(--panel);color:var(--mut);border:0;padding:9px 12px;font:600 13px Inter,sans-serif;cursor:pointer;min-height:40px}
+.seg button.on{background:linear-gradient(135deg,var(--acc),#8b5cf6);color:#fff}
+.slctl label{font-size:13px;color:var(--mut);display:flex;gap:6px;align-items:center}
+.slbreadth{height:12px;border-radius:9px;background:#f43f5e99;overflow:hidden;margin:4px 0 6px}.slbreadth i{display:block;height:100%;background:#22c55e}
+.slspot{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.slspot div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px}
+.slsecs{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 14px}.slsecs button{cursor:pointer;background:var(--panel);font:inherit}
+.slcols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.slhead{font-weight:700;font-size:13px;padding:8px 12px;border-radius:10px 10px 0 0}.slhead.g{background:#22c55e33;color:var(--pos)}.slhead.r{background:#f43f5e33;color:var(--neg)}
+.slrow{display:flex;justify-content:space-between;gap:8px;padding:6px 12px;font-size:13px;border-bottom:1px solid #0a0f1c}
+.slnone{padding:12px;color:var(--mut);font-size:13px;background:var(--panel)}
+.stk{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px;margin-right:4px}.stk.g{background:#22c55e33;color:#bbf7d0}.stk.r{background:#f43f5e33;color:#fecdd3}
+@media(max-width:700px){.slcols{gap:8px}.slrow{padding:6px 8px;font-size:12px}.slspot{grid-template-columns:1fr}}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
  .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
@@ -543,7 +571,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#g2" data-t="g2">G2 reversal</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -594,6 +622,17 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="tbl" style="margin-bottom:14px"><table><thead><tr><th>Stock</th><th>Reason</th></tr></thead><tbody>
 {% for p in skip %}<tr><td><b>{{ p.symbol }}</b></td><td class="neg" style="white-space:normal">{{ p.why }}</td></tr>{% endfor %}</tbody></table></div></details></section>{% endif %}
 {% else %}<section><div class="empty"><b style="color:var(--ink)">No swing scan yet.</b><br>It runs with the daily scan at 3:45 PM IST, or press <b>Run scan</b>.</div></section>{% endif %}
+</div>
+
+<div class="tab" id="tab-stocks">
+<div class="sh"><h2>Stock list</h2><p>Nifty 500 by group, from Dhan live prices saved every minute in market hours</p></div>
+<div class="slctl">
+ <select id="slGroup" aria-label="Group"><option>All</option></select>
+ <div class="seg" id="slRef"><button type="button" data-ref="prev">From prev close</button><button type="button" data-ref="open">From today's open</button></div>
+ <label><input type="checkbox" id="slTop"> Top 5 only</label>
+ <span class="mut" id="slTime" style="font-size:12px"></span>
+</div>
+<div id="slBody"><div class="empty">Loading…</div></div>
 </div>
 
 <div class="tab" id="tab-options">
@@ -926,6 +965,54 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   var h=[].map.call(t.querySelectorAll('thead th'),function(x){return x.textContent});
   t.querySelectorAll('tbody tr').forEach(function(r){[].forEach.call(r.children,function(c,i){c.setAttribute('data-l',h[i]||'')})});
 });
+(function(){
+  var tab=document.getElementById('tab-stocks'); if(!tab)return;
+  var st={group:'All',ref:'prev',top:false}, timer=null, body=document.getElementById('slBody'), sel=document.getElementById('slGroup');
+  try{var sv=JSON.parse(localStorage.getItem('stocklist')||'{}'); if(sv.group)st.group=sv.group; if(sv.ref)st.ref=sv.ref; st.top=!!sv.top}catch(e){}
+  function keep(){try{localStorage.setItem('stocklist',JSON.stringify(st))}catch(e){}}
+  function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+  function sg(x){return (x>0?'+':'')+x.toFixed(2)+'%'}
+  function chip(n){if(!n)return '';return '<span class="stk '+(n>0?'g':'r')+'" title="'+Math.abs(n)+' daily candles in a row closed '+(n>0?'green':'red')+'">x'+Math.abs(n)+'</span>'}
+  function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
+  function rows(list,pos){
+    if(!list.length)return '<div class="slnone">None</div>';
+    return list.map(function(r){return '<div class="slrow" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+'</b><span class="num">'+chip(r.streak)+sg(r.chg)+'</span></div>'}).join('');
+  }
+  function mover(m,lbl){return '<div><span class="mut">'+lbl+'</span><br>'+(m?'<b>'+esc(m.symbol)+'</b> <span class="'+(m.chg>0?'pos':'neg')+' num">'+sg(m.chg)+'</span> <span class="dim">'+esc(m.from)+'–'+esc(m.to)+'</span>':'<span class="dim">Not yet (needs 15 minutes of saved prices)</span>')+'</div>'}
+  function paint(j){
+    sel.innerHTML=j.groups.map(function(g){return '<option'+(g===j.group?' selected':'')+'>'+esc(g)+'</option>'}).join('');
+    st.group=j.group;
+    [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.classList.toggle('on',b.dataset.ref===j.ref)});
+    document.getElementById('slTop').checked=!!j.top;
+    if(!j.ready){document.getElementById('slTime').textContent='';
+      body.innerHTML='<div class="empty">No live prices saved yet. They are saved every minute in market hours (9:15–3:30, Mon–Fri).</div>';return}
+    document.getElementById('slTime').textContent='Prices at '+j.time.slice(11,16)+(j.date?' · '+j.date:'')+(j.open?'':' · market closed');
+    var h='<div style="font-size:13px"><span class="pos"><b>'+j.n_adv+'</b> up</span> · <span class="neg"><b>'+j.n_dec+'</b> down</span>'+(j.flat?' · <span class="mut">'+j.flat+' flat</span>':'')+(j.breadth!=null?' · <b>'+j.breadth+'%</b> of '+esc(j.group)+' up':'')+'</div>';
+    h+='<div class="slbreadth"><i style="width:'+(j.breadth||0)+'%"></i></div>';
+    h+='<div class="slspot">'+mover(j.up15,'Fastest up (15 min)')+mover(j.down15,'Fastest down (15 min)')+'</div>';
+    if(j.sectors.length){h+='<div class="mut" style="font-size:12px">Sectors by buying (median move · up/down). Tap one to open it.</div><div class="slsecs">'+
+      j.sectors.map(function(s){return '<button type="button" class="chip '+(s.median>0?'ok':s.median<0?'no':'')+'" data-g="'+esc(s.name)+'">'+esc(s.name)+' '+sg(s.median)+' · '+s.adv+'/'+s.dec+'</button>'}).join('')+'</div>'}
+    h+='<div class="slcols"><div><div class="slhead g">Advances '+j.n_adv+'</div>'+rows(j.adv,true)+'</div><div><div class="slhead r">Declines '+j.n_dec+'</div>'+rows(j.dec,false)+'</div></div>';
+    h+='<p class="dim" style="font-size:12px;margin-top:10px">x5 = 5 daily candles in a row closed green (close above open), red chip = red in a row. '+
+      (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Streaks appear after the next 3:45 PM scan.')+' This list helps you find stocks; it is not a buy rule.</p>';
+    body.innerHTML=h;
+    [].forEach.call(body.querySelectorAll('.slsecs button'),function(b){b.onclick=function(){st.group=b.dataset.g;keep();load()}});
+  }
+  function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
+  function load(){
+    if(!tab.classList.contains('on')||document.hidden){later(60000);return}
+    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top?5:0),{credentials:'same-origin'}).then(function(r){
+      if(r.status===401)throw 'auth';return r.json()}).then(function(j){paint(j);later(j.open?60000:300000)}).catch(function(e){
+      if(e==='auth'){body.innerHTML='<div class="empty">Signed out. Reload the page.</div>';return}
+      body.innerHTML='<div class="empty">Could not load the stock list. Trying again.</div>';later(30000)});
+  }
+  sel.onchange=function(){st.group=sel.value;keep();load()};
+  [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.onclick=function(){st.ref=b.dataset.ref;keep();load()}});
+  document.getElementById('slTop').onchange=function(){st.top=this.checked;keep();load()};
+  window.addEventListener('hashchange',function(){if(location.hash==='#stocks')load()});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});
+  setTimeout(load,50);
+})();
 </script>
 </body></html>"""
 
