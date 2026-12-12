@@ -10,5 +10,5 @@ export PYTHONIOENCODING=utf-8
 {
   echo ""
   echo "==================== $(date '+%Y-%m-%d %H:%M') option backtest ===================="
-  ./venv/bin/python option_backtest.py "$@"
+  ./venv/bin/python -u option_backtest.py "$@"
 } 2>&1 | tee -a logs/daily.log

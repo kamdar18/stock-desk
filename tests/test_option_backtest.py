@@ -97,8 +97,8 @@ def test_report_end_to_end(tmp_path):
     days = sorted(set(tab["date"].astype(str)))
     opt = {}
     for d in days:                          # a call that follows the stock up
-        opt.setdefault(d[:7], []).extend(opt_rows(d, lambda s: 100.0, lambda s: 2.0 + 0.15 * s))
-    rep = OB.build_report(tab, dates, v2, lambda s: df, lambda s, m: opt.get(m, []), {"AAA": 500})
+        opt.setdefault(d, []).extend(opt_rows(d, lambda s: 100.0, lambda s: 2.0 + 0.15 * s))
+    rep = OB.build_report(tab, dates, v2, lambda s: df, lambda s, d: opt.get(d, []), {"AAA": 500})
     assert len(rep["rows"]) == len(OB.RULES) and rep["with_options"] == rep["signals"] > 0
     assert rep["verdict"].startswith("NOT PROVEN") and rep["all_trades"]
     t = rep["all_trades"][0]
@@ -122,14 +122,46 @@ class FakeApi:
                                 "volume": [1], "oi": [1], "iv": [1], "strike": [200], "spot": [196]}}}
 
 
-def test_fetch_month_saves_and_skips_saved(tmp_path, monkeypatch):
+def test_fetch_day_asks_one_day_and_skips_saved(tmp_path, monkeypatch):
     monkeypatch.setattr(OB, "CACHE", tmp_path)
     api = FakeApi()
-    n = OB.fetch_month(api, "SWIGGY", "27066", "2026-11", sleep=lambda s: None)
-    assert n == len(OB.OFFSETS) and api.calls[0]["fromDate"] == "2026-11-01" and api.calls[0]["toDate"] == "2026-12-01"
-    assert OB.fetch_month(api, "SWIGGY", "27066", "2026-11", sleep=lambda s: None) == 0
-    assert len(OB.load_opt("SWIGGY", "2026-11")) == len(OB.OFFSETS)
-    bad = FakeApi(fail="HTTP 429: Too many requests")
-    OB.fetch_month(bad, "TCS", "11536", "2026-11", sleep=lambda s: None)
-    assert len(bad.calls) == 4 * len(OB.OFFSETS)            # retried, then saved as an error so it is not asked again
-    assert OB.load_opt("TCS", "2026-11") == []
+    calls, got, errs = OB.fetch_day(api, "SWIGGY", "27066", "2026-11-10", sleep=lambda s: None)
+    assert calls == len(OB.OFFSETS) and got == len(OB.OFFSETS) and errs == []
+    assert api.calls[0]["fromDate"] == "2026-11-10" and api.calls[0]["toDate"] == "2026-11-11"
+    assert OB.fetch_day(api, "SWIGGY", "27066", "2026-11-10", sleep=lambda s: None)[0] == 0
+    assert len(OB.load_opt("SWIGGY", "2026-11-10")) == len(OB.OFFSETS)
+
+
+def test_errors_are_not_saved_and_rate_limit_is_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(OB, "CACHE", tmp_path)
+    rate = FakeApi(fail="HTTP 429: Too many requests")
+    _, _, errs = OB.fetch_day(rate, "TCS", "11536", "2026-11-10", sleep=lambda s: None)
+    assert len(rate.calls) == 4 * len(OB.OFFSETS) and len(errs) == len(OB.OFFSETS)
+    bad = FakeApi(fail="HTTP 400: Missing required fields, bad values for parameters etc.")
+    _, _, errs = OB.fetch_day(bad, "TCS", "11536", "2026-11-10", sleep=lambda s: None)
+    assert len(bad.calls) == len(OB.OFFSETS) and "400" in errs[0]
+    assert list(tmp_path.iterdir()) == []                 # nothing saved: the next run asks again
+    good = FakeApi()
+    assert OB.fetch_day(good, "TCS", "11536", "2026-11-10", sleep=lambda s: None)[0] == len(OB.OFFSETS)
+
+
+def test_clean_cache_drops_errors_and_month_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(OB, "CACHE", tmp_path)
+    (tmp_path / "TCS_2026-11_ATM.json").write_text(json.dumps({"rows": [], "error": "HTTP 400"}))
+    (tmp_path / "TCS_2026-10_ATM-1.json").write_text(json.dumps({"rows": [{"x": 1}]}))
+    (tmp_path / "TCS_2026-11-10_ATM.json").write_text(json.dumps({"rows": [{"x": 1}]}))
+    (tmp_path / "TCS_2026-11-11_ATM.json").write_text(json.dumps({"rows": [], "error": "x"}))
+    (tmp_path / "TCS_2026-11-12_ATM.json").write_text("{bro")
+    assert OB.clean_cache() == 4
+    assert [f.name for f in tmp_path.iterdir()] == ["TCS_2026-11-10_ATM.json"]
+
+
+def test_fetch_all_shows_first_errors_and_stops_when_dhan_only_says_no(tmp_path, monkeypatch):
+    monkeypatch.setattr(OB, "CACHE", tmp_path)
+    lines = []
+    todo = [("TCS", f"2026-11-{d:02d}") for d in range(1, 29)]
+    done = OB.fetch_all(FakeApi(fail="HTTP 400: bad"), todo, {"TCS": "11536"}, sleep=lambda s: None, say=lines.append)
+    assert done["stopped"] and done["errors"] == OB.GIVE_UP
+    assert sum(1 for x in lines if x.startswith("  Dhan error")) == OB.SHOW_ERRORS
+    ok = OB.fetch_all(FakeApi(), todo[:3], {"TCS": "11536"}, sleep=lambda s: None, say=lines.append)
+    assert not ok["stopped"] and ok["candles"] == 3 * len(OB.OFFSETS) and "3/3 divas" in lines[-1]
