@@ -65,12 +65,13 @@ NOT_TESTED = ["the paid indicator's own five-star, AI and trend formulas (never 
 
 
 # ---------------------------------------------------------------- download and cache
-def _fetch(api, sec_id: str, seg: str, inst: str, start: date, end: date, sleep=time.sleep) -> pd.DataFrame:
-    """15-minute candles from Dhan in 90-day pieces."""
+def _fetch(api, sec_id: str, seg: str, inst: str, start: date, end: date, sleep=time.sleep,
+           interval: int = 15) -> pd.DataFrame:
+    """Intraday candles (15-minute unless told otherwise) from Dhan in 90-day pieces."""
     parts, d = [], start
     while d <= end:
         e = min(d + timedelta(days=CHUNK), end)
-        body = {"securityId": str(sec_id), "exchangeSegment": seg, "instrument": inst, "interval": 15,
+        body = {"securityId": str(sec_id), "exchangeSegment": seg, "instrument": inst, "interval": interval,
                 "fromDate": f"{d} 09:15:00", "toDate": f"{e} 15:30:00"}
         for attempt in range(3):
             try:

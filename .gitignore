@@ -19,3 +19,4 @@ nifty200.csv
 rules_override.json
 paper_settings.json
 paper_options_other_expiry.csv
+tf_cache/

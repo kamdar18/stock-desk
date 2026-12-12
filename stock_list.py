@@ -3,14 +3,21 @@
   * Advances / Declines: every stock in the group, % change from the previous close or from today's open.
   * Breadth: how many in the group are up, and a sector ranking (which sector has the most buying).
   * Fastest up / down (15 min): the stock that moved most in the last 15 minutes, from saved live prices.
-  * Streak: how many daily candles in a row closed green (close above open) or red, today's candle included.
+  * Streak: how many daily candles in a row closed green (close above open) or red, today's candle included,
+    and the same on 15-minute candles.
+  * Trend panel: up or down on 5m, 15m, 1H, 4H, 1D and 1W, and how many of the six are up (like 4/6).
+    Up = the last close is above its 20-candle EMA. Dhan gives no 3-minute candles, so 3m is left out.
+  * Volume and RVOL: today's volume so far against the average for the same time of day over the last 20 days.
 
     python stock_list.py snap            # save live prices (cron every minute via run_live.sh, 9:15-15:30 Mon-Fri)
     python stock_list.py snap --force    # save once even outside market hours
     python stock_list.py streaks         # daily streaks from the daily candles (run_daily.sh, after the 3:45 PM scan)
+    python stock_list.py frames          # 15-min streak, trend panel, volume (cron every 15 min via run_frames.sh)
+    python stock_list.py frames --force  # once even outside market hours (first run downloads 30 days, ~5 minutes)
 
 Read-only use of Dhan (market quote and daily candles). Nothing here places orders.
-The website reads reports/stock_list_snaps.json and reports/stock_list_streaks.json; it makes no Dhan call for this tab.
+The website reads reports/stock_list_snaps.json, stock_list_streaks.json and stock_list_frames.json;
+it makes no Dhan call for this tab.
 """
 from __future__ import annotations
 
@@ -24,6 +31,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"
 STREAK_FILE = HERE / "reports" / "stock_list_streaks.json"
+FRAME_FILE = HERE / "reports" / "stock_list_frames.json"
+TF_CACHE = HERE / "tf_cache"        # 5-minute candles, not under cache/: the daily scan clears old folders there
+TF_DAYS = 30                        # calendar days of 5-minute candles kept (about 20 trading days)
+TFS = ("5m", "15m", "1H", "4H", "1D", "1W")
+EMA_SPAN = 20
+RVOL_DAYS = 20
+OPEN_MIN = 9 * 60 + 15              # 9:15
+DAY_MIN = 375                       # 9:15 to 15:30
 KEEP_MIN = 30          # minutes of saved prices to keep (fastest up/down needs 15)
 MOVE_MIN = 15          # fastest up/down window
 ALL, LARGE, MIDSMALL = "All", "Nifty 100", "Outside Nifty 100"
@@ -97,6 +112,125 @@ def fastest(snaps: list, syms, minutes: int = MOVE_MIN):
     return (up if up["chg"] > 0 else None), (dn if dn["chg"] < 0 else None)
 
 
+# ---------------------------------------------------------------- timeframes (pure)
+def to_start_stamps(df, step: int = 5):
+    """Dhan may stamp a candle with its start or its end time; return it with start times."""
+    if df is None or not len(df):
+        return df
+    import pandas as pd
+    mins = df.index.hour * 60 + df.index.minute
+    if (mins == OPEN_MIN).any():
+        return df
+    out = df.copy()
+    out.index = out.index - pd.Timedelta(minutes=step)
+    return out
+
+
+def resample(df5, minutes: int):
+    """5-minute candles (start stamps) into `minutes` candles that start at 9:15 each day
+    (1H: 9:15, 10:15 ... 15:15; 4H: 9:15 and 13:15). Columns Open, Close, Volume."""
+    import pandas as pd
+    if df5 is None or not len(df5):
+        return pd.DataFrame(columns=["Open", "Close", "Volume"])
+    mins = df5.index.hour * 60 + df5.index.minute - OPEN_MIN
+    keep = (mins >= 0) & (mins < DAY_MIN)
+    d = df5[keep]
+    m = mins[keep]
+    key = d.index.normalize() + pd.to_timedelta(OPEN_MIN + (m // minutes) * minutes, unit="min")
+    g = d.groupby(key)
+    return pd.DataFrame({"Open": g["Open"].first(), "Close": g["Close"].last(), "Volume": g["Volume"].sum()})
+
+
+def _ema_last(values):
+    import pandas as pd
+    v = [float(x) for x in values]
+    if len(v) < EMA_SPAN + 1:
+        return None
+    return float(pd.Series(v).ewm(span=EMA_SPAN, adjust=False).mean().iloc[-1])
+
+
+def ema_trend(closes) -> int:
+    """+1 when the last close is above its 20-candle EMA, -1 below, 0 when there are too few candles."""
+    c = list(closes)
+    e = _ema_last(c)
+    return 0 if e is None else _sign(float(c[-1]) - e)
+
+
+def daily_bases(dates, closes):
+    """What the trend panel needs from the daily candles, so it can judge 1D and 1W with a later price:
+    [last close, 20-day EMA up to the day before, 20-day EMA up to the last day,
+     20-week EMA up to the week before, 20-week EMA up to the last week]. None when too short."""
+    c = [float(x) for x in closes]
+    if len(c) < EMA_SPAN + 2:
+        return None
+    weeks, wk = [], None
+    for d, x in zip(dates, c):
+        k = tuple(d.isocalendar()[:2])
+        if k == wk:
+            weeks[-1] = x
+        else:
+            weeks.append(x)
+            wk = k
+    r = [c[-1], _ema_last(c[:-1]), _ema_last(c), _ema_last(weeks[:-1]), _ema_last(weeks)]
+    return None if any(v is None for v in r) else [round(v, 2) for v in r]
+
+
+def slow_trend(base, as_of: str, price=None, price_day: str | None = None):
+    """(1D, 1W) as +1 / -1 / 0. With a price from a later day, compares it with the EMA up to the
+    last daily candle (that is the same as the close-above-EMA test with today's candle counted)."""
+    if not base:
+        return 0, 0
+    close, d_prev, d_incl, w_prev, w_incl = base
+    a = date.fromisoformat(as_of)
+    if price is None or not price_day or price_day <= as_of:
+        price, p = close, a
+    else:
+        p = date.fromisoformat(price_day)
+    d_base = d_prev if p == a else d_incl
+    w_base = w_prev if p.isocalendar()[:2] == a.isocalendar()[:2] else w_incl
+    return _sign(float(price) - d_base), _sign(float(price) - w_base)
+
+
+def volume_now(df5):
+    """(volume today so far, RVOL) from 5-minute candles: today's volume up to the last candle against
+    the average up to the same time on the previous 20 days. RVOL None with fewer than 5 earlier days."""
+    if df5 is None or not len(df5):
+        return None, None
+    days = df5.index.normalize()
+    last_day = days[-1]
+    t = df5.index[-1] - last_day
+    tod = df5.index - days
+    vol = df5["Volume"]
+    today = float(vol[days == last_day].sum())
+    prev = sorted(set(days[days < last_day]))[-RVOL_DAYS:]
+    past = [float(vol[(days == d) & (tod <= t)].sum()) for d in prev]
+    past = [x for x in past if x > 0]
+    avg = sum(past) / len(past) if len(past) >= 5 else 0
+    return today, (round(today / avg, 2) if avg else None)
+
+
+def stock_frames(df5, base, as_of: str | None) -> dict:
+    """One stock's 15-min streak, trend panel and volume, from its 5-minute candles and daily bases."""
+    df5 = df5 if df5 is not None and len(df5) else None
+    t = [0, 0, 0, 0, 0, 0]
+    s15, vol, rv = None, None, None
+    price = price_day = None
+    if df5 is not None:
+        r15 = resample(df5, 15)
+        s15 = candle_streak(r15["Open"].tolist(), r15["Close"].tolist())
+        t[0] = ema_trend(df5["Close"].tolist())
+        t[1] = ema_trend(r15["Close"].tolist())
+        t[2] = ema_trend(resample(df5, 60)["Close"].tolist())
+        t[3] = ema_trend(resample(df5, 240)["Close"].tolist())
+        price, price_day = float(df5["Close"].iloc[-1]), str(df5.index[-1].date())
+        vol, rv = volume_now(df5)
+    if base and as_of:
+        t[4], t[5] = slow_trend(base, as_of, price, price_day)
+    known = [x for x in t if x]
+    return {"t": t, "up": sum(x > 0 for x in t), "of": len(known), "s15": s15,
+            "vol": round(vol) if vol else None, "rvol": rv}
+
+
 def groups(meta: dict) -> list:
     """Page picker: All, Nifty 100, Outside Nifty 100, then each sector (Nifty 500 industry), A-Z."""
     secs = sorted({v for v in (meta.get("sector") or {}).values() if v})
@@ -128,15 +262,18 @@ def live_streaks(snapfile: dict, streakfile: dict | None) -> dict:
 
 
 def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL, ref: str = "prev",
-               top: int = 0, now: datetime | None = None) -> dict:
-    """Everything the Stock list tab shows, as plain data."""
+               top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False) -> dict:
+    """Everything the Stock list tab shows, as plain data. table=True also returns every row of the group
+    (flat ones too) for the sortable table."""
     snapfile = snapfile or {}
+    fr = (frames or {}).get("stocks") or {}
     snaps = snapfile.get("snaps") or []
     meta = {"sector": snapfile.get("sector") or {}, "large": snapfile.get("large") or []}
     out = {"groups": groups(meta), "group": group if group in groups(meta) else ALL, "ref": "open" if ref == "open" else "prev",
            "top": top, "ready": bool(snaps), "time": snaps[-1]["t"] if snaps else None, "date": snapfile.get("date"),
            "open": market_open(now), "streak_as_of": (streakfile or {}).get("as_of"),
-           "adv": [], "dec": [], "flat": 0, "breadth": None, "sectors": [], "up15": None, "down15": None}
+           "adv": [], "dec": [], "flat": 0, "breadth": None, "sectors": [], "up15": None, "down15": None,
+           "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table)}
     if not snaps:
         return out
     last = snaps[-1]["ltp"]
@@ -144,8 +281,10 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
     streaks = live_streaks(snapfile, streakfile)
 
     def row(s):
+        f = fr.get(s) or {}
         return {"symbol": s, "ltp": last.get(s), "chg": pct(last.get(s), refs.get(s)), "streak": streaks.get(s),
-                "sector": meta["sector"].get(s, "")}
+                "sector": meta["sector"].get(s, ""), "s15": f.get("s15"), "t": f.get("t"), "up": f.get("up"),
+                "of": f.get("of"), "vol": f.get("vol"), "rvol": f.get("rvol")}
 
     # sector ranking over the whole list (median % change, then share of stocks up)
     by_sec = {}
@@ -168,6 +307,8 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
     out["n_adv"], out["n_dec"] = len(adv), len(dec)
     out["breadth"] = round(len(adv) / (len(adv) + len(dec)) * 100) if adv or dec else None
     out["adv"], out["dec"] = (adv[:top], dec[:top]) if top else (adv, dec)
+    if table:
+        out["rows"] = rows
     out["up15"], out["down15"] = fastest(snaps, [r["symbol"] for r in rows])
     return out
 
@@ -259,8 +400,85 @@ def cmd_streaks():
         sys.exit("no daily candles")
     as_of = max(last, key=lambda d: len(last[d]))         # the day most stocks end on
     streak = {s: candle_streak(data[s].Open.tolist(), data[s].Close.tolist()) for s in last[as_of]}
-    _save(STREAK_FILE, {"as_of": as_of, "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "streak": streak})
+    base = {}
+    for s in last[as_of]:
+        b = daily_bases([d.date() for d in data[s].index], data[s].Close.tolist())
+        if b:
+            base[s] = b
+    _save(STREAK_FILE, {"as_of": as_of, "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "streak": streak,
+                        "base": base})
     print(f"streaks saved for {len(streak)} stocks (daily candles to {as_of})")
+
+
+def tf_candles(api, name: str, sec_id: str, today: date | None = None, fetch=None):
+    """One stock's 5-minute candles for the last TF_DAYS, topped up from Dhan (the last saved day is
+    read again, so its still-forming candle is replaced)."""
+    import pickle
+    import pandas as pd
+    import intraday_backtest as IB
+    fetch = fetch or IB._fetch
+    today = today or date.today()
+    start = today - timedelta(days=TF_DAYS)
+    TF_CACHE.mkdir(parents=True, exist_ok=True)
+    f = TF_CACHE / f"{name.replace('&', '_')}.pkl"
+    old = None
+    if f.exists():
+        try:
+            old = pickle.loads(f.read_bytes())
+        except Exception:
+            old = None
+    frm = old.index[-1].date() if old is not None and len(old) and old.index[-1].date() >= start else start
+    new = to_start_stamps(fetch(api, sec_id, "NSE_EQ", "EQUITY", frm, today, interval=5))
+    parts = [x for x in (old if frm != start else None, new) if x is not None and len(x)]
+    if not parts:
+        return None
+    df = pd.concat(parts)
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    df = df[df.index >= pd.Timestamp(start)]
+    f.write_bytes(pickle.dumps(df))
+    return df
+
+
+def frames_window(now: datetime | None = None) -> bool:
+    n = now or datetime.now()
+    return n.weekday() < 5 and (9, 15) <= (n.hour, n.minute) <= (15, 40)
+
+
+def cmd_frames(force: bool = False):
+    if not force and not frames_window():
+        return
+    import time as _time
+    import telegram_notify as T
+    from dhan_api import DhanData, DhanError
+    t0 = _time.time()
+    snap = _load(SNAP_FILE) or {}
+    by_id = snap.get("ids")
+    if not by_id:
+        ds, meta = _universe()
+        ids = ds.security_ids()
+        by_id = {str(ids[s]): s for s in meta["sector"] if s in ids}
+    env = T.read_env_file()
+    dd = DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", ""))
+    sf = _load(STREAK_FILE) or {}
+    bases, as_of = sf.get("base") or {}, sf.get("as_of")
+    out, failed, last_err, last_day = {}, 0, "", ""
+    for sid, sym in sorted(by_id.items(), key=lambda x: x[1]):
+        try:
+            df5 = tf_candles(dd, sym, sid)
+        except Exception as e:          # one stock failing should not stop the rest
+            failed += 1
+            last_err = str(e)[:120]
+            if failed >= 10 and not out:
+                print(f"{datetime.now():%Y-%m-%d %H:%M} frames stopped, Dhan: {last_err}")
+                return
+            continue
+        out[sym] = stock_frames(df5, bases.get(sym), as_of)
+        if df5 is not None and len(df5):
+            last_day = max(last_day, str(df5.index[-1].date()))
+    _save(FRAME_FILE, {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "day": last_day, "as_of": as_of,
+                       "tfs": list(TFS), "stocks": out})
+    print(f"{datetime.now():%Y-%m-%d %H:%M} frames saved for {len(out)} stocks"
+          f"{f', {failed} failed ({last_err})' if failed else ''} in {_time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":
@@ -269,5 +487,7 @@ if __name__ == "__main__":
         cmd_snap(force="--force" in sys.argv)
     elif cmd == "streaks":
         cmd_streaks()
+    elif cmd == "frames":
+        cmd_frames(force="--force" in sys.argv)
     else:
         sys.exit(__doc__)

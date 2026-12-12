@@ -18,6 +18,7 @@ export PYTHONIOENCODING=utf-8
   ./venv/bin/python swing.py paper
   echo "---- stock list: daily green/red streak ----"
   ./venv/bin/python stock_list.py streaks
+  ./venv/bin/python stock_list.py frames --force
   echo "---- swing backtest (athvadiye ek vaar) ----"
   ./venv/bin/python swing_backtest.py --if-stale
 } >> logs/daily.log 2>&1
