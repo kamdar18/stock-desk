@@ -1,0 +1,15 @@
+#!/bin/bash
+# Option breakout paper trading: fakt kagal par, koi order nahi. Cron bajar vakhte dar minute chalave.
+# Breakout v2 signal par najik mahina no ATM CE ask par, 20% target / stock SL / 3:15 e bid par vechay.
+# Ledger jovo:  /opt/stockdesk/run_breakoutpaper.sh show
+cd "$(dirname "$0")"
+mkdir -p logs
+export PYTHONIOENCODING=utf-8
+if [ "$1" = "show" ]; then
+  exec ./venv/bin/python breakout_paper.py show
+fi
+# aagal no check hju chalto hoy to aa vaar skip
+exec 9>logs/breakout_paper.run.lock
+flock -n 9 || exit 0
+./venv/bin/python breakout_paper.py "$@" >> logs/breakout_paper.log 2>&1
+tail -n 3000 logs/breakout_paper.log > logs/.bp.tmp && mv logs/.bp.tmp logs/breakout_paper.log
