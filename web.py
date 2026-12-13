@@ -326,6 +326,16 @@ def swing_paper():
     return out
 
 
+def option_paper_html():
+    """The Option paper tab (read only). A broken or missing ledger never breaks the rest of the page."""
+    try:
+        import option_paper_view as OPV
+        return OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr)
+    except Exception as ex:  # noqa: BLE001
+        from html import escape
+        return f'<div class="empty">Option paper ledger could not be read: {escape(str(ex)[:120])}</div>'
+
+
 # ---------------- live prices (Dhan) ----------------
 _scrip = {"mtime": 0, "map": {}}
 _pcache = {"t": 0, "key": "", "data": {}}
@@ -579,7 +589,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .tab{display:none}.tab.on{display:block}
 .checks{margin-top:10px;display:grid;gap:5px;font-size:12px}.ck{display:flex;gap:8px;align-items:baseline}.ck .chip{flex:0 0 auto}
 .chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
-.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
+.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.EOD{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
 .dists{display:block;font-size:11.5px;margin-top:2px}
 .slctl{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
 .slctl select{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:9px 10px;font:600 13.5px Inter,sans-serif;min-height:40px}
@@ -637,7 +647,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -795,6 +805,10 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 {% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No options paper trades yet.</div>{% endif %}
 </section>
+</div>
+
+<div class="tab" id="tab-optpaper">
+{{ opaper|safe }}
 </div>
 
 <div class="tab" id="tab-replay">
@@ -1302,7 +1316,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare())
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html())
 
 
 @app.post("/rules/use")
