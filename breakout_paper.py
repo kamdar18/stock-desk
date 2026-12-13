@@ -1,0 +1,402 @@
+"""Paper trading of the option breakout: range breakout v2 signals, a nearest-month ATM call, sold at +20%.
+Paper only: no order is ever placed, and the older alerts, picks and paper trades are not touched.
+
+The rule is the one that passed the option backtest (option_backtest.py, fixed target 20%):
+  Signal: today's 15-minute candles, the range of the last 4 candles (1 hour) no wider than 1.5% (the range
+     and width chosen in reports/breakout_v2.json), the first candle up to the one closing at 14:30 that closes
+     above the range high. Stocks with options only, at most 2 signals a day (earliest first, then higher RVOL).
+  Entry: once that candle's data is in (the 15-minute Stock list update), the nearest-month call at the strike
+     nearest the stock price, bought at the live ASK. Skipped when the bid-ask gap is more than 2% of the
+     middle price: the backtest took 1% of the premium on each side, so up to 2% between bid and ask.
+     A signal that uses one of the 2 a day still counts when it is skipped, as in the backtest.
+  Exits, checked every minute, sold at the live BID:
+     TARGET: the middle price is 20% above the middle price at entry.
+     SL: a 15-minute candle of the stock closes below the breakout candle's low.
+     EOD: 15:15.
+  P&L: 1 lot at today's lot size, after brokerage and charges (the same charges as the backtest).
+
+The ledger is reports/breakout_paper.json (every trade, every skipped signal and why, and the totals).
+
+    python breakout_paper.py          # one check (cron every minute, 9:15-15:30 Mon-Fri)
+    python breakout_paper.py --force  # one check even outside market hours
+    python breakout_paper.py show     # the ledger on screen
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import pickle
+import sys
+from datetime import date, datetime, time as dtime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import breakout_v2 as B2
+import intraday_backtest as IB
+
+HERE = Path(__file__).resolve().parent
+LEDGER = HERE / "reports" / "breakout_paper.json"
+SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"      # {"ids": {security id: symbol}} of the Nifty 500
+FRAME_FILE = HERE / "reports" / "stock_list_frames.json"    # its "time" says when the 5-minute candles were read
+TF_CACHE = HERE / "tf_cache"                                # 5-minute candles, kept fresh by stock_list.py frames
+TARGET = 0.20
+MAX_SPREAD = 0.02           # (ask - bid) / middle price
+LATE_MIN = 20               # minutes after the signal candle closed: later than this, it is not entered
+EOD = dtime(15, 15)
+DEFAULT_RULES = {"bars": 4, "width": 1.5}
+
+
+# ---------------------------------------------------------------- candles (pure)
+def slot_end(day: str, k: int) -> datetime:
+    """When 15-minute candle k (0 = 9:15) of `day` closes."""
+    return datetime.fromisoformat(day) + timedelta(minutes=555 + 15 * (k + 1))
+
+
+def candles15(df5: pd.DataFrame | None) -> tuple[list, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """5-minute candles (start stamps) to (days, O, H, L, C, V), one row a day and one column a 15-minute slot.
+    Today is kept even though it is not finished. A slot is filled only when all three 5-minute candles are in."""
+    empty = np.empty((0, IB.SLOTS))
+    if df5 is None or not len(df5):
+        return [], empty, empty, empty, empty, empty
+    mins = df5.index.hour * 60 + df5.index.minute - 555
+    keep = (mins >= 0) & (mins < IB.SLOTS * 15)
+    d = df5[keep]
+    if not len(d):
+        return [], empty, empty, empty, empty, empty
+    slot = np.asarray(mins[keep] // 15)
+    day = d.index.normalize()
+    key = pd.MultiIndex.from_arrays([day, slot])
+    g = d.groupby(key)
+    agg = pd.DataFrame({"O": g["Open"].first(), "H": g["High"].max(), "L": g["Low"].min(), "C": g["Close"].last(),
+                        "V": g["Volume"].sum(), "n": g["Close"].count()})
+    agg = agg[agg["n"] >= 3]
+    days = sorted(set(day))
+    row = {x: i for i, x in enumerate(days)}
+    out = []
+    for col in "OHLCV":
+        a = np.full((len(days), IB.SLOTS), np.nan)
+        for (dd, k), v in agg[col].items():
+            a[row[dd], int(k)] = float(v)
+        out.append(a)
+    return [str(x.date()) for x in days], *out
+
+
+def first_breakout(o, h, l, c, rvol, bars: int, width: float, upto: int) -> dict | None:
+    """Today's first range breakout among slots up to `upto` (one day's arrays). Same test as breakout_v2."""
+    for k in range(bars, min(upto, B2.LAST_SIGNAL) + 1):
+        hs, ls = h[k - bars:k], l[k - bars:k]
+        if math.isnan(c[k]) or np.isnan(hs).any() or np.isnan(ls).any():
+            continue
+        hi, lo = float(hs.max()), float(ls.min())
+        if lo <= 0 or (hi / lo - 1) * 100 > width or c[k] <= hi:
+            continue
+        stop, qty = B2.size(float(c[k]), float(l[k]))
+        if qty < 1 or k >= IB.EXIT_SLOT:
+            return None                      # the backtest drops this day's breakout (stop too far)
+        rv = rvol[k] if rvol is not None and not math.isnan(rvol[k]) else 0.0
+        return {"slot": k, "close": round(float(c[k]), 2), "sl": round(float(l[k]), 2), "range_hi": round(hi, 2),
+                "rvol": round(float(rv), 2)}
+    return None
+
+
+def stock_signal(df5, day: str, bars: int, width: float, upto: int) -> dict | None:
+    days, O, H, L, C, V = candles15(df5)
+    if day not in days:
+        return None
+    i = days.index(day)
+    rv = IB.rel_volume(V)[i] if len(days) > 1 else None
+    return first_breakout(O[i], H[i], L[i], C[i], rv, bars, width, upto)
+
+
+def closes_after(df5, day: str, after: int, upto: int) -> list:
+    """[(slot, close)] of the stock's finished 15-minute candles after `after`, up to `upto`."""
+    days, O, H, L, C, V = candles15(df5)
+    if day not in days:
+        return []
+    c = C[days.index(day)]
+    return [(k, float(c[k])) for k in range(after + 1, min(upto, IB.SLOTS - 1) + 1) if not math.isnan(c[k])]
+
+
+def ready_slot(day: str, data_time: datetime | None, now: datetime) -> int:
+    """The last 15-minute candle of `day` that had closed when the candles were read (-1 if none)."""
+    if data_time is None or str(data_time.date()) != day:
+        return -1
+    t = min(data_time, now)
+    k = -1
+    while k + 1 < IB.SLOTS and slot_end(day, k + 1) <= t:
+        k += 1
+    return k
+
+
+# ---------------------------------------------------------------- option quotes (pure)
+def call_quote(chain: dict, strike: float | None = None, spot: float | None = None) -> dict | None:
+    """{strike, bid, ask, mid, ltp} of one call from a Dhan option chain: the given strike, or the one nearest spot."""
+    oc = (chain or {}).get("oc") or {}
+    rows = [(float(k), (v or {}).get("ce")) for k, v in oc.items() if (v or {}).get("ce")]
+    if not rows:
+        return None
+    if strike is None:
+        if not spot:
+            return None
+        k, ce = min(rows, key=lambda r: (abs(r[0] - spot), r[0]))
+    else:
+        hit = [r for r in rows if abs(r[0] - strike) < 1e-6]
+        if not hit:
+            return None
+        k, ce = hit[0]
+    bid, ask = float(ce.get("top_bid_price") or 0), float(ce.get("top_ask_price") or 0)
+    mid = (bid + ask) / 2 if bid > 0 and ask > 0 else None
+    return {"strike": k, "bid": bid, "ask": ask, "mid": round(mid, 4) if mid else None,
+            "ltp": float(ce.get("last_price") or 0)}
+
+
+def spread_of(q: dict) -> float | None:
+    return (q["ask"] - q["bid"]) / q["mid"] if q and q.get("mid") else None
+
+
+def near_expiry(expiries, today: date) -> str | None:
+    ds = sorted(str(e)[:10] for e in expiries or [] if str(e)[:10] >= today.isoformat())
+    return ds[0] if ds else None
+
+
+def pnl_of(t: dict) -> int:
+    import option_backtest as OB
+    buy, sell, lot = t["entry_ask"], t["exit_bid"], t["lot"]
+    return round((sell - buy) * lot - OB.charges(buy, sell, lot))
+
+
+# ---------------------------------------------------------------- ledger
+def load_ledger(path: Path = LEDGER) -> dict:
+    try:
+        led = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        led = {}
+    led.setdefault("trades", [])        # every paper trade, open ones too (status OPEN)
+    led.setdefault("skipped", [])       # signals not traded and why
+    led.setdefault("day", {})           # today's work: date, slots done, signals used, stocks seen
+    return led
+
+
+def save_ledger(led: dict, path: Path = LEDGER):
+    led["summary"] = summary(led)
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(led, indent=1, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def summary(led: dict) -> dict:
+    closed = [t for t in led["trades"] if t["status"] != "OPEN"]
+    wins = [t["pnl"] for t in closed if t["pnl"] > 0]
+    loss = [t["pnl"] for t in closed if t["pnl"] <= 0]
+    days, run = [], 0
+    for d in sorted({t["date"] for t in closed}):
+        p = sum(t["pnl"] for t in closed if t["date"] == d)
+        run += p
+        days.append({"date": d, "trades": sum(1 for t in closed if t["date"] == d), "pnl": p, "running": run})
+    why = {}
+    for s in led["skipped"]:
+        why[s["why"]] = why.get(s["why"], 0) + 1
+    return {"trades": len(closed), "open": sum(1 for t in led["trades"] if t["status"] == "OPEN"),
+            "win_rate": round(100 * len(wins) / len(closed), 1) if closed else None,
+            "profit_factor": round(sum(wins) / -sum(loss), 2) if loss and sum(loss) < 0 else None,
+            "total_pnl": sum(t["pnl"] for t in closed), "exits": {r: sum(1 for t in closed if t["status"] == r)
+                                                                   for r in ("TARGET", "SL", "EOD")},
+            "skipped": why, "days": days}
+
+
+# ---------------------------------------------------------------- one check
+def _df5(sym: str):
+    try:
+        return pickle.loads((TF_CACHE / f"{sym.replace('&', '_')}.pkl").read_bytes())
+    except Exception:
+        return None
+
+
+def _mtime(sym: str) -> datetime | None:
+    try:
+        return datetime.fromtimestamp((TF_CACHE / f"{sym.replace('&', '_')}.pkl").stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _data_time() -> datetime | None:
+    try:
+        return datetime.strptime(json.loads(FRAME_FILE.read_text(encoding="utf-8"))["time"], "%Y-%m-%d %H:%M")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _rules() -> dict:
+    v2 = None
+    try:
+        rep = json.loads(B2.OUT.read_text(encoding="utf-8"))
+        v2 = rep["rows"][rep["chosen"]]["rules"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    return {"bars": int(v2["bars"]), "width": float(v2["width"])} if v2 else dict(DEFAULT_RULES)
+
+
+def _universe(led: dict, today: str) -> dict:
+    """{symbol: [security id, lot]} of the Nifty 500 stocks that have options, worked out once a day."""
+    u = led.get("universe") or {}
+    if u.get("date") == today and u.get("stocks"):
+        return u["stocks"]
+    import dhan_screener as ds
+    import swing_rules as SR
+    os.chdir(HERE)
+    try:
+        ids = {v: k for k, v in (json.loads(SNAP_FILE.read_text(encoding="utf-8")).get("ids") or {}).items()}
+    except (OSError, ValueError):
+        ids = {}
+    if not ids:
+        ds.init_universe()
+        ids = {s: i for s, i in ds.security_ids().items() if s in ds.SECTOR_OF}
+    lots = SR.fno_lots(pd.read_csv(ds.SCRIP_FILE, low_memory=False))
+    stocks = {s: [str(ids[s]), int(lots[s])] for s in ids if s in lots}
+    led["universe"] = {"date": today, "stocks": stocks}
+    return stocks
+
+
+def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data_time=_data_time,
+          universe=_universe, rules=_rules) -> dict:
+    today = now.date().isoformat()
+    day = led["day"] if led["day"].get("date") == today else {"date": today, "slot": -1, "used": 0, "seen": []}
+    led["day"] = day
+    chains = {}
+
+    def chain(sid: str, expiry: str):
+        if (sid, expiry) not in chains:
+            chains[(sid, expiry)] = api.option_chain(sid, expiry)
+        return chains[(sid, expiry)]
+
+    # exits of open trades
+    for t in [t for t in led["trades"] if t["status"] == "OPEN"]:
+        try:
+            q = call_quote(chain(t["sec_id"], t["expiry"]), strike=t["strike"])
+        except Exception as e:
+            say(f"  {t['symbol']}: Dhan option chain error: {str(e)[:100]}")
+            q = None
+        why = None
+        if t["date"] != today or now.time() >= EOD:
+            why = "EOD"
+        else:
+            m = mtime(t["symbol"])
+            got = closes_after(df5(t["symbol"]), today, max(t["slot"], t.get("checked", t["slot"])),
+                               ready_slot(today, m, now))
+            if got:
+                t["checked"] = got[-1][0]
+            if any(cl < t["stock_sl"] for _, cl in got):
+                why = "SL"
+            elif q and q["mid"] and q["mid"] >= t["target_mid"]:
+                why = "TARGET"
+        if why is None:
+            continue
+        if not q or q["bid"] <= 0:
+            last_try = why == "EOD" and (t["date"] != today or now.time() >= dtime(15, 29))
+            if not last_try:
+                continue                     # no bid yet: try again next minute
+            t["note"] = "no bid at the close: sold at the last traded price"
+            q = {"bid": (q or {}).get("ltp") or 0.0, "ask": (q or {}).get("ask") or 0.0}
+        t.update({"status": why, "exit_time": now.strftime("%H:%M"), "exit_bid": round(q["bid"], 2),
+                  "exit_ask": round(q.get("ask") or 0, 2)})
+        t["pnl"] = pnl_of(t)
+        say(f"  PAPER EXIT {t['symbol']} {t['strike']:g} CE {why}: bid {t['exit_bid']}, P&L {t['pnl']:,}")
+
+    # new signals, one finished 15-minute candle at a time
+    r = rules()
+    k_ready = min(ready_slot(today, data_time(), now), B2.LAST_SIGNAL)
+    if k_ready > day["slot"] and now.time() < EOD:
+        stocks = universe(led, today)
+        found = {}
+        for sym, (sid, lot) in stocks.items():
+            if sym in day["seen"]:
+                continue
+            upto = min(k_ready, ready_slot(today, mtime(sym), now))
+            s = stock_signal(df5(sym), today, r["bars"], r["width"], upto) if upto > day["slot"] else None
+            if s is None:
+                continue
+            day["seen"].append(sym)          # only the first breakout of the day counts
+            if s["slot"] > day["slot"]:      # (one in a candle already done came in late: not taken)
+                found.setdefault(s["slot"], []).append((sym, sid, lot, s))
+        for k in range(day["slot"] + 1, k_ready + 1):
+            for sym, sid, lot, s in sorted(found.get(k, []), key=lambda x: -x[3]["rvol"]):
+                if day["used"] >= IB.MAX_NEW:
+                    break
+                day["used"] += 1
+                base = {"symbol": sym, "date": today, "slot": k, "signal_time": slot_end(today, k).strftime("%H:%M"),
+                        "stock_close": s["close"], "stock_sl": s["sl"], "time": now.strftime("%H:%M")}
+                if now - slot_end(today, k) > timedelta(minutes=LATE_MIN):
+                    led["skipped"].append(base | {"why": "late"})
+                    continue
+                try:
+                    exp = near_expiry(api.expiries(sid), now.date())
+                    q = call_quote(chain(sid, exp), spot=s["close"]) if exp else None
+                except Exception as e:
+                    led["skipped"].append(base | {"why": "Dhan error", "error": str(e)[:100]})
+                    say(f"  {sym}: Dhan error: {str(e)[:100]}")
+                    continue
+                sp = spread_of(q)
+                if sp is None:
+                    led["skipped"].append(base | {"why": "no bid/ask", "strike": q and q["strike"]})
+                    continue
+                if sp > MAX_SPREAD:
+                    led["skipped"].append(base | {"why": "spread", "strike": q["strike"], "bid": q["bid"],
+                                                  "ask": q["ask"], "spread_pct": round(100 * sp, 2)})
+                    say(f"  {sym} {q['strike']:g} CE skipped: bid {q['bid']} ask {q['ask']} ({100 * sp:.1f}%)")
+                    continue
+                t = base | {"sec_id": sid, "expiry": exp, "strike": q["strike"], "lot": lot,
+                            "entry_ask": round(q["ask"], 2), "entry_bid": round(q["bid"], 2),
+                            "entry_mid": round(q["mid"], 2), "target_mid": round(q["mid"] * (1 + TARGET), 2),
+                            "spread_pct": round(100 * sp, 2), "status": "OPEN", "pnl": 0}
+                led["trades"].append(t)
+                say(f"  PAPER BUY {sym} {q['strike']:g} CE x {lot} at ask {t['entry_ask']} "
+                    f"(bid {t['entry_bid']}), target middle {t['target_mid']}, stock SL {s['sl']}")
+            day["slot"] = k
+    return led
+
+
+def show(led: dict) -> None:
+    s = summary(led)
+    print("Option breakout paper trading (paper only, no orders).")
+    pf = s["profit_factor"] if s["profit_factor"] is not None else "-"
+    print(f"  Closed trades: {s['trades']}, win {s['win_rate'] if s['win_rate'] is not None else '-'}%, PF {pf}, "
+          f"P&L {s['total_pnl']:,}. Exits: {s['exits']}. Open now: {s['open']}.")
+    print(f"  Signals skipped: {s['skipped'] or 'none'}")
+    for d in s["days"][-15:]:
+        print(f"    {d['date']}: {d['trades']} trade(s), P&L {d['pnl']:>8,}, running {d['running']:>9,}")
+    for t in led["trades"][-10:]:
+        out = (f"{t['status']} at {t['exit_time']}, bid {t['exit_bid']}, P&L {t['pnl']:,}" if t["status"] != "OPEN"
+               else f"OPEN, target middle {t['target_mid']}")
+        print(f"    {t['date']} {t['time']} {t['symbol']} {t['strike']:g} CE x {t['lot']}: ask {t['entry_ask']} "
+              f"(gap {t['spread_pct']}%) -> {out}")
+    for x in led["skipped"][-5:]:
+        print(f"    skipped {x['date']} {x['symbol']}: {x['why']}" + (f" ({x['spread_pct']}%)" if "spread_pct" in x else ""))
+    print(f"  Ledger: {LEDGER}")
+
+
+def market_open(now: datetime) -> bool:
+    return now.weekday() < 5 and dtime(9, 15) <= now.time() <= dtime(15, 30)
+
+
+def main(argv: list) -> None:
+    os.chdir(HERE)
+    if argv[:1] == ["show"]:
+        show(load_ledger())
+        return
+    now = datetime.now()
+    if "--force" not in argv and not market_open(now):
+        return
+    import telegram_notify as T
+    from dhan_api import DhanData
+    env = T.read_env_file()                  # read fresh each run: the Dhan token changes
+    led = load_ledger()
+    check(DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", "")), led, now, say=lambda m: print(f"{now:%Y-%m-%d %H:%M}{m}"))
+    save_ledger(led)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

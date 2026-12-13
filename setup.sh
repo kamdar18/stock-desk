@@ -47,7 +47,7 @@ elif ! grep -q '^DHAN_ACCESS_TOKEN=.' /etc/stockdesk/env; then
   read -s -p "Dhan Access Token: " TOK; echo
   printf "DHAN_CLIENT_ID=%s\nDHAN_ACCESS_TOKEN=%s\nTOKEN_UPDATED=%s\n" "$CID" "$TOK" "$(date '+%Y-%m-%d %H:%M')" >> /etc/stockdesk/env
 fi
-for f in run_daily.sh run_live.sh run_weekly.sh run_sltest.sh run_sectortest.sh run_intradaytest.sh run_breakouttest.sh run_breakout2test.sh run_optioncheck.sh run_optiontest.sh run_frames.sh; do
+for f in run_daily.sh run_live.sh run_weekly.sh run_sltest.sh run_sectortest.sh run_intradaytest.sh run_breakouttest.sh run_breakout2test.sh run_optioncheck.sh run_optiontest.sh run_frames.sh run_breakoutpaper.sh; do
   sed -i 's/\r$//' $APP/$f
   chmod +x $APP/$f
 done
@@ -74,10 +74,11 @@ systemctl daemon-reload
 systemctl enable --now stockdesk >/dev/null 2>&1
 systemctl restart stockdesk
 
-echo "== 5/6 Roj 3:45 PM scan, bajar vakhte dar minute alert, dar 15 minute Stock list trend, shanivare 9 AM report =="
+echo "== 5/6 Roj 3:45 PM scan, bajar vakhte dar minute alert ane option breakout paper trade, dar 15 minute Stock list trend, shanivare 9 AM report =="
 cat > /etc/cron.d/stockdesk <<EOF
 45 15 * * 1-5 stock $APP/run_daily.sh
 * 9-15 * * 1-5 stock $APP/run_live.sh
+* 9-15 * * 1-5 stock $APP/run_breakoutpaper.sh
 1,16,31,46 9-15 * * 1-5 stock $APP/run_frames.sh
 0 9 * * 6 stock $APP/run_weekly.sh
 EOF
