@@ -10,13 +10,14 @@ The rule is the one that passed the option backtest (option_backtest.py, fixed t
      month's call instead (Hardik, 14 Dec 2026; the backtest always took the nearest month). Skipped when the bid-ask gap is more than 2% of the
      middle price: the backtest took 1% of the premium on each side, so up to 2% between bid and ask.
      A signal that uses one of the 2 a day still counts when it is skipped, as in the backtest.
-  Exits, checked every minute, sold at the live BID. A trade is held overnight, up to its expiry day
-  (Hardik, 14 Dec 2026: no 3:15 exit; the backtest closed every trade at 15:15 the same day):
+  Exits, checked every minute, sold at the live BID, all on the same day (Hardik, 14 Dec 2026: back to
+  intraday as in the backtest, after one day of holding to expiry):
      TARGET: the middle price is 20% above the middle price at entry.
-     SL: a 15-minute candle of the stock closes below the breakout candle's low (any day while held).
-     EXPIRY: 15:15 on the option's expiry day (if it is somehow still open after that day, it is closed at
-        its value at expiry: the stock's last close on that day minus the strike, not below 0).
+     SL: a 15-minute candle of the stock closes below the breakout candle's low.
+     EOD: 15:15. If the minute check missed it (a trade still open at 15:25 or on a later day), close_late
+        closes it as of 15:15 at the option's traded price then, from Dhan's 1-minute candles.
      MANUAL: Hardik's Sell button on the website (manual_sell), at the live bid.
+     (EXPIRY only appears on trades of the hold-to-expiry rule, which is no longer used.)
   P&L: 1 lot at today's lot size, after brokerage and charges (the same charges as the backtest).
 
 The ledger is reports/breakout_paper.json (every trade, every skipped signal and why, and the totals).
@@ -33,7 +34,7 @@ import math
 import os
 import pickle
 import sys
-from datetime import date, datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -51,8 +52,10 @@ TARGET = 0.20
 MAX_SPREAD = 0.02           # (ask - bid) / middle price
 LATE_MIN = 20               # minutes after the signal candle closed: later than this, it is not entered
 ROLL_DAYS = 7               # nearest expiry this many days away or less: buy the next month's call
-EOD = dtime(15, 15)          # no new entries from here; on the expiry day, open trades close here
-EXIT_KINDS = ("TARGET", "SL", "EXPIRY", "MANUAL", "EOD")   # EOD: trades closed by the old same-day rule
+EOD = dtime(15, 15)          # no new entries from here, and every open trade is sold (same day, as in the backtest)
+LATE_EOD = dtime(15, 25)     # still open at this time or on a later day: the 15:15 close was missed (close_late)
+EXIT_KINDS = ("TARGET", "SL", "EOD", "MANUAL", "EXPIRY")   # EXPIRY: trades of the hold-to-expiry days only
+IST = timezone(timedelta(hours=5, minutes=30))
 LOCK = HERE / "logs" / "breakout_paper.run.lock"           # the same lock run_breakoutpaper.sh takes
 DEFAULT_RULES = {"bars": 4, "width": 1.5}
 
@@ -298,41 +301,40 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
 
     # exits of open trades
     for t in [t for t in led["trades"] if t["status"] == "OPEN"]:
+        if t["date"] < today or now.time() >= LATE_EOD:
+            if not close_late(api, t, now, chain):   # the 15:15 close was missed: closed at that day's 15:15 price
+                say(f"  {t['symbol']}: no 15:15 price and no bid from Dhan, still open")
+                continue
+            say(f"  PAPER EXIT {t['symbol']} {t['strike']:g} CE EOD (late, {t['exit_date']} 15:15): "
+                f"{t['exit_bid']}, P&L {t['pnl']:,}")
+            continue
         try:
             q = call_quote(chain(t["sec_id"], t["expiry"]), strike=t["strike"])
         except Exception as e:
             say(f"  {t['symbol']}: Dhan option chain error: {str(e)[:100]}")
             q = None
-        why = None
-        expiry = str(t.get("expiry") or "")[:10]
-        if expiry and today > expiry:        # expiry day passed with no check: value at expiry
-            close_expired(t, df5(t["symbol"]), now)
-            say(f"  PAPER EXIT {t['symbol']} {t['strike']:g} CE EXPIRY (after expiry): {t['exit_bid']}, P&L {t['pnl']:,}")
-            continue
         if q:                                # for the website only: last price seen, no effect on exits
             t["live"] = {"at": now.strftime("%Y-%m-%d %H:%M"), "bid": q["bid"], "ask": q["ask"], "mid": q["mid"],
                          "ltp": q["ltp"], "spot": q.get("spot"), "delta": q.get("delta"), "gamma": q.get("gamma")}
+        why = None
         df = df5(t["symbol"])
-        if t["date"] == today:
-            after = max(t["slot"], t.get("checked", t["slot"]))
-        else:                                # held overnight: today's candles from the first one
-            after = t.get("checked", -1) if t.get("checked_day") == today else -1
+        after = max(t["slot"], t.get("checked", t["slot"]))
         got = closes_after(df, today, after, ready_slot(today, mtime(t["symbol"]), now))
         if got:
-            t["checked"], t["checked_day"] = got[-1][0], today
+            t["checked"] = got[-1][0]
         if any(cl < t["stock_sl"] for _, cl in got):
             why = "SL"
         elif q and q["mid"] and q["mid"] >= t["target_mid"]:
             why = "TARGET"
-        elif today == expiry and now.time() >= EOD:
-            why = "EXPIRY"
+        elif now.time() >= EOD:
+            why = "EOD"
         if why is None:
             continue
         if not q or q["bid"] <= 0:
-            last_try = why == "EXPIRY" and now.time() >= dtime(15, 29)
+            last_try = why == "EOD" and now.time() >= dtime(15, 20)
             if not last_try:
                 continue                     # no bid yet: try again next minute
-            t["note"] = "no bid at the close: sold at the last traded price"
+            t["note"] = "no bid at 15:15: sold at the last traded price"
             q = {"bid": (q or {}).get("ltp") or 0.0, "ask": (q or {}).get("ask") or 0.0}
         t.update({"status": why, "exit_time": now.strftime("%H:%M"), "exit_date": today, "exit_bid": round(q["bid"], 2),
                   "exit_ask": round(q.get("ask") or 0, 2)})
@@ -392,21 +394,55 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
     return led
 
 
-def close_expired(t: dict, df5, now: datetime) -> None:
-    """A trade still open after its expiry day: closed at its value at expiry (stock close - strike, >= 0)."""
-    expiry = str(t["expiry"])[:10]
-    days, O, H, L, C, V = candles15(df5)
-    last = None
-    if expiry in days:
-        row = C[days.index(expiry)]
-        done = row[~np.isnan(row)]
-        last = float(done[-1]) if len(done) else None
-    value = max(0.0, last - t["strike"]) if last is not None else 0.0
-    t.update({"status": "EXPIRY", "exit_time": now.strftime("%H:%M"), "exit_date": now.date().isoformat(),
-              "exit_bid": round(value, 2), "exit_ask": 0.0,
-              "note": "closed after expiry at its value at expiry" + ("" if last is not None else
-                                                                       " (no stock price for that day: 0)")})
+def price_at_eod(api, t: dict, chain=None) -> float | None:
+    """The option's traded price at 15:15 on the trade's day, from Dhan's 1-minute candles of the contract
+    (the 15:15 candle's open, else the last close before it). None if Dhan gives nothing."""
+    ch = chain(t["sec_id"], t["expiry"]) if chain else api.option_chain(t["sec_id"], t["expiry"])
+    ce = next(((v or {}).get("ce") or {} for k, v in ((ch or {}).get("oc") or {}).items()
+               if abs(float(k) - t["strike"]) < 1e-6), {})
+    if not ce.get("security_id"):
+        return None
+    body = {"securityId": str(ce["security_id"]), "exchangeSegment": "NSE_FNO", "instrument": "OPTSTK",
+            "interval": 1, "fromDate": f"{t['date']} 09:15:00", "toDate": f"{t['date']} 15:30:00"}
+    j = api._post("/charts/intraday", body) or {}
+    ts, op, cl = j.get("timestamp") or [], j.get("open") or [], j.get("close") or []
+    best = None
+    for n, x in enumerate(ts):
+        hm = datetime.fromtimestamp(int(x), IST).strftime("%H:%M")
+        if hm == EOD.strftime("%H:%M") and n < len(op) and op[n]:
+            return float(op[n])
+        if hm < EOD.strftime("%H:%M") and n < len(cl) and cl[n]:
+            best = float(cl[n])
+    return best
+
+
+def close_late(api, t: dict, now: datetime, chain=None) -> bool:
+    """An open trade whose 15:15 close was missed (the minute check did not run then, or it was held under
+    the old hold-to-expiry rule): closed as EOD at 15:15 of its own day, at the option's traded price then.
+    If Dhan has no candle, at the bid now (or the last traded price), with a note saying so.
+    False (and nothing changed) when there is no price at all."""
+    try:
+        price, err = price_at_eod(api, t, chain), ""
+    except Exception as e:
+        price, err = None, f" ({str(e)[:80]})"
+    if price:
+        t.update({"exit_time": EOD.strftime("%H:%M"), "exit_date": t["date"],
+                  "note": f"closed late at the 15:15 traded price (no bid saved for 15:15)"})
+    else:
+        try:
+            q = call_quote(chain(t["sec_id"], t["expiry"]) if chain else api.option_chain(t["sec_id"], t["expiry"]),
+                           strike=t["strike"]) or {}
+        except Exception:
+            q = {}
+        price = q.get("bid") if (q.get("bid") or 0) > 0 else (q.get("ltp") or 0.0)
+        if not price:
+            return False                     # no price at all: left open, tried again on the next check
+        t.update({"exit_time": now.strftime("%H:%M"), "exit_date": now.date().isoformat(),
+                  "note": f"15:15 price not available from Dhan{err}: closed late at "
+                          + ("the bid" if (q.get("bid") or 0) > 0 else "the last traded price")})
+    t.update({"status": "EOD", "exit_bid": round(float(price), 2), "exit_ask": 0.0})
     t["pnl"] = pnl_of(t)
+    return True
 
 
 def trade_key(t: dict) -> str:

@@ -109,48 +109,75 @@ def test_stock_sl_and_eod():
     assert led["trades"][0]["exit_date"] == "2026-12-14"
 
 
-def test_held_overnight_until_expiry_day():
-    """No 3:15 exit: the trade carries to the next day and closes at 15:15 on its expiry day."""
+def test_eod_at_1515_same_day():
     led = BP.load_ledger(BP.Path("/nonexistent"))
-    p = breakout_prices()
-    frames = {"AAA": df5(prices=p, upto=6)}
+    frames = {"AAA": df5(prices=breakout_prices(), upto=6)}
     api = Api()
     run(led, api, datetime(2026, 12, 14, 11, 2), frames)
+    run(led, api, datetime(2026, 12, 14, 15, 14), frames)
+    t = led["trades"][0]
+    assert t["status"] == "OPEN"
     run(led, api, datetime(2026, 12, 14, 15, 15), frames)
-    run(led, api, datetime(2026, 12, 14, 15, 29), frames)
-    t = led["trades"][0]
-    assert t["status"] == "OPEN"
-    both = pd.concat([df5(day="2026-12-14", prices=p), df5(day="2026-12-31", prices=[101.0] * 25)])
-    run(led, api, datetime(2026, 12, 31, 15, 14), {"AAA": both})
-    assert t["status"] == "OPEN"
-    run(led, api, datetime(2026, 12, 31, 15, 15), {"AAA": both})
-    assert t["status"] == "EXPIRY" and t["exit_date"] == "2026-12-31" and t["exit_bid"] == api.bid
-    assert BP.summary(led)["exits"]["EXPIRY"] == 1 and BP.summary(led)["days"][0]["date"] == "2026-12-31"
+    assert t["status"] == "EOD" and t["exit_time"] == "15:15" and t["exit_bid"] == api.bid
+    assert BP.summary(led)["exits"]["EOD"] == 1
 
 
-def test_stock_sl_on_a_later_day_uses_that_day_candles():
+class CandleApi(Api):
+    """Api with the contract's security id in the chain and 1-minute candles from /charts/intraday."""
+    def __init__(self, candles=None, **kw):
+        super().__init__(**kw)
+        self.candles, self.posts = candles, []
+
+    def option_chain(self, sid, expiry):
+        ch = super().option_chain(sid, expiry)
+        ch["oc"][self.strike]["ce"]["security_id"] = 555
+        return ch
+
+    def _post(self, path, body):
+        self.posts.append((path, body))
+        if self.candles is None:
+            raise RuntimeError("no data")
+        return self.candles
+
+
+def _candles(day, prices):
+    """{HH:MM: (open, close)} -> Dhan intraday answer."""
+    ts = [int(datetime.fromisoformat(f"{day}T{hm}:00+05:30").timestamp()) for hm in prices]
+    return {"timestamp": ts, "open": [o for o, c in prices.values()], "close": [c for o, c in prices.values()]}
+
+
+def test_missed_eod_is_closed_late_at_the_1515_traded_price():
     led = BP.load_ledger(BP.Path("/nonexistent"))
-    p = breakout_prices()
-    api = Api()
-    run(led, api, datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=p, upto=6)})
-    next_day = [101.0] * 25
-    next_day[2] = 100.0                      # 9:45 candle closes below the breakout low 100.4
-    both = pd.concat([df5(day="2026-12-14", prices=p), df5(day="2026-12-15", prices=next_day, upto=1)])
-    run(led, api, datetime(2026, 12, 15, 9, 46), {"AAA": both})
-    assert led["trades"][0]["status"] == "OPEN"            # 9:15 and 9:30 candles are above the SL
-    both = pd.concat([df5(day="2026-12-14", prices=p), df5(day="2026-12-15", prices=next_day, upto=2)])
-    run(led, api, datetime(2026, 12, 15, 10, 1), {"AAA": both})
-    assert led["trades"][0]["status"] == "SL" and led["trades"][0]["exit_date"] == "2026-12-15"
-
-
-def test_still_open_after_expiry_closes_at_value_at_expiry():
-    led = BP.load_ledger(BP.Path("/nonexistent"))
-    p = breakout_prices()
-    run(led, Api(), datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=p, upto=6)})
-    exp_day = df5(day="2026-12-31", prices=[103.5] * 25)
-    run(led, Api(), datetime(2027, 1, 4, 9, 20), {"AAA": pd.concat([df5(prices=p), exp_day])})
+    frames = {"AAA": df5(prices=breakout_prices(), upto=6)}
+    api = CandleApi(_candles("2026-12-14", {"15:13": (4.1, 4.2), "15:14": (4.2, 4.3), "15:15": (4.35, 4.4),
+                                             "15:16": (4.6, 4.7)}))
+    run(led, api, datetime(2026, 12, 14, 11, 2), frames)
+    run(led, api, datetime(2026, 12, 14, 16, 13), frames)          # run by hand after the market
     t = led["trades"][0]
-    assert t["status"] == "EXPIRY" and t["exit_bid"] == 3.5 and "after expiry" in t["note"]
+    assert t["status"] == "EOD" and t["exit_bid"] == 4.35 and (t["exit_date"], t["exit_time"]) == ("2026-12-14", "15:15")
+    assert "15:15 traded price" in t["note"] and t["pnl"] == BP.pnl_of(t)
+    path, body = api.posts[0]
+    assert path == "/charts/intraday" and body["securityId"] == "555" and body["exchangeSegment"] == "NSE_FNO"
+
+
+def test_trade_left_open_from_an_earlier_day_is_closed_as_of_its_day():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    run(led, CandleApi(), datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=breakout_prices(), upto=6)})
+    api = CandleApi(_candles("2026-12-14", {"15:10": (3.9, 4.0)}))   # no 15:15 candle: last close before it
+    run(led, api, datetime(2026, 12, 15, 9, 16), {})
+    t = led["trades"][0]
+    assert t["status"] == "EOD" and t["exit_bid"] == 4.0 and t["exit_date"] == "2026-12-14"
+
+
+def test_late_close_without_candles_uses_the_bid_now_and_says_so():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    api = CandleApi(None)
+    run(led, api, datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=breakout_prices(), upto=6)})
+    api.bid = 3.0
+    run(led, api, datetime(2026, 12, 14, 16, 13), {})
+    t = led["trades"][0]
+    assert t["status"] == "EOD" and t["exit_bid"] == 3.0 and (t["exit_date"], t["exit_time"]) == ("2026-12-14", "16:13")
+    assert "15:15 price not available" in t["note"] and "the bid" in t["note"]
 
 
 def test_manual_sell_at_bid_and_under_the_lock(tmp_path):
@@ -238,7 +265,7 @@ def test_near_expiry_rolls_to_next_month_within_7_days():
     assert BP.near_expiry(exps, d("2026-12-22")) == "2026-12-29"                 # no roll asked
 
 
-def test_new_trade_near_expiry_takes_the_next_month_and_holds_to_it():
+def test_new_trade_near_expiry_takes_the_next_month():
     class Api2(Api):
         def expiries(self, sid):
             return ["2026-12-29", "2027-01-27"]
@@ -253,5 +280,12 @@ def test_new_trade_near_expiry_takes_the_next_month_and_holds_to_it():
     run(led, api, datetime(2026, 12, 23, 11, 2), frames)
     t = led["trades"][0]
     assert t["expiry"] == "2027-01-27" and api.asked == "2027-01-27"
-    run(led, api, datetime(2026, 12, 29, 15, 20), {})        # the near-month expiry day passes: still open
-    assert t["status"] == "OPEN"
+
+
+def test_late_close_with_no_price_at_all_stays_open():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    api = CandleApi(None)
+    run(led, api, datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=breakout_prices(), upto=6)})
+    api.bid = api.ask = 0
+    run(led, api, datetime(2026, 12, 14, 16, 13), {})
+    assert led["trades"][0]["status"] == "OPEN" and "note" not in led["trades"][0]
