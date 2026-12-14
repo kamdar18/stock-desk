@@ -46,7 +46,7 @@ def test_view_splits_open_today_and_totals():
     aaa = next(t for t in led["trades"] if t["symbol"] == "AAA")
     ccc = next(t for t in led["trades"] if t["symbol"] == "CCC")
     assert s["trades"] == 2 and s["win_rate"] == 50.0 and s["total_pnl"] == aaa["pnl"] + ccc["pnl"]
-    assert s["exits"] == {"TARGET": 1, "SL": 1, "EOD": 0} and s["skipped"] == {"spread": 1}
+    assert s["exits"] == {"TARGET": 1, "SL": 1, "EXPIRY": 0, "MANUAL": 0, "EOD": 0} and s["skipped"] == {"spread": 1}
     assert [d["date"] for d in v["days"]] == ["2026-12-15", "2026-12-14"]          # newest first
     assert v["spread_n"] == 1 and v["spread"][0]["symbol"] == "BBB"
     assert v["rules"]["target"] == 20 and v["rules"]["spread"] == 2.0 and v["rules"]["max_new"] == 2
@@ -88,7 +88,7 @@ def test_text_from_the_ledger_is_escaped(tmp_path):
 
 def test_web_has_the_tab():
     src = (BP.HERE / "web.py").read_text(encoding="utf-8")
-    assert 'href="#optpaper"' in src and 'id="tab-optpaper"' in src and "opaper=option_paper_html()" in src
+    assert 'href="#optpaper"' in src and 'id="tab-optpaper"' in src and "opaper=option_paper_html(msg=opmsg)" in src
 
 
 def test_running_part_shows_only_open_trades(tmp_path):
@@ -106,7 +106,7 @@ def test_paper_tab_lists_only_running_swing_options_up_top():
     import ast
     import jinja2
     src = (BP.HERE / "web.py").read_text(encoding="utf-8")
-    assert "orunning=option_paper_html(running=True)" in src and "{{ orunning|safe }}" in src
+    assert "orunning=option_paper_html(running=True, msg=opmsg)" in src and "{{ orunning|safe }}" in src
     page = next(n.value.value for n in ast.parse(src).body
                 if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "PAGE")
     i, j = page.index('<div class="tab" id="tab-paper">'), page.index('<div class="tab" id="tab-optpaper">')
@@ -132,4 +132,27 @@ def test_history_rows_carry_their_date(tmp_path):
     BP.save_ledger(ledger_with_everything(), f)
     out = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0))
     hist = out[out.index("History · closed trades (2)"):]
-    assert 'class="histdate"' in hist and 'data-d="2026-12-15"' in hist and 'data-d="2026-12-14"' in hist
+    assert 'class="histdate"' in hist and 'data-d="2026-12-15 2026-12-15"' in hist and 'data-d="2026-12-14 2026-12-14"' in hist
+
+
+def test_open_trades_have_a_paper_sell_button(tmp_path):
+    f = tmp_path / "breakout_paper.json"
+    BP.save_ledger(ledger_with_everything(), f)
+    for running in (False, True):
+        out = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0), running=running)
+        assert 'action="/paper/opt-sell"' in out and 'value="DDD|2026-12-15|11:02|100"' in out
+        assert out.count('action="/paper/opt-sell"') == 1          # only the open trade
+        assert ('name="back" value="paper"' in out) == running
+    msg = OPV.html(f, inr=inr, msg="Paper sold DDD", msg_ok=True)
+    assert "Paper sold DDD" in msg and "notice ready" in msg
+    src = (BP.HERE / "web.py").read_text(encoding="utf-8")
+    assert '@app.post("/paper/opt-sell")' in src and "BP.sell_now(key" in src
+
+
+def test_closed_on_a_later_day_counts_on_its_exit_day():
+    led = ledger_with_everything()
+    aaa = next(t for t in led["trades"] if t["symbol"] == "AAA")
+    aaa["exit_date"] = "2026-12-15"                       # say it was held overnight
+    v = OPV.view(led, "2026-12-15")
+    assert {t["symbol"] for t in v["today"]} == {"AAA", "CCC"}
+    assert [d["date"] for d in v["days"]] == ["2026-12-15"]

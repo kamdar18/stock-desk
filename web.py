@@ -326,12 +326,13 @@ def swing_paper():
     return out
 
 
-def option_paper_html(running=False):
+def option_paper_html(running=False, msg=None):
     """The Option paper tab, or (running=True) its open trades for the top of the Paper trading tab. Read only.
     A broken or missing ledger never breaks the rest of the page."""
     try:
         import option_paper_view as OPV
-        return OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr, running=running)
+        text, ok = msg or ("", True)
+        return OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr, running=running, msg=text, msg_ok=ok)
     except Exception as ex:  # noqa: BLE001
         from html import escape
         return f'<div class="empty">Option paper ledger could not be read: {escape(str(ex)[:120])}</div>'
@@ -590,7 +591,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .tab{display:none}.tab.on{display:block}
 .checks{margin-top:10px;display:grid;gap:5px;font-size:12px}.ck{display:flex;gap:8px;align-items:baseline}.ck .chip{flex:0 0 auto}
 .chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
-.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.EOD{background:#f59e0b22;color:var(--warn)}
+.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.EOD{background:#f59e0b22;color:var(--warn)}.pill.MANUAL{background:#22d3ee22;color:var(--acc2)}
 .histbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:4px 0 10px}.histbar input{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:8px 10px;font:600 13.5px Inter,sans-serif;min-height:40px}.histbar .histinfo{font-size:12.5px}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
 .dists{display:block;font-size:11.5px;margin-top:2px}
 .slctl{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
@@ -1325,6 +1326,7 @@ def home():
     stocks = (allx or {}).get("stocks", {})
     why_sym = "".join(ch for ch in request.args.get("why", "").upper() if ch.isalnum() or ch in "&-")[:20]
     brk_today = [e for e in stocks.values() if (e.get("breakout") or {}).get("status") == "PASS"][:20]
+    opmsg = session.pop("opmsg", None)
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
@@ -1335,7 +1337,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(), orunning=option_paper_html(running=True))
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), orunning=option_paper_html(running=True, msg=opmsg))
 
 
 @app.post("/rules/use")
@@ -1362,6 +1364,21 @@ def rules_default():
 def paper_opt_expiry():
     R.save_paper_settings(opt_next_month=request.form.get("on") == "1")
     return redirect("/#paper")
+
+
+@app.post("/paper/opt-sell")
+def paper_opt_sell():
+    """Hardik's Sell button on an option paper trade: closes it in the paper ledger at the live bid. No order."""
+    import breakout_paper as BP
+    key = request.form.get("key", "")[:120]
+    back = "/#paper" if request.form.get("back") == "paper" else "/#optpaper"
+    try:
+        t = BP.sell_now(key, APP_DIR / "reports" / "breakout_paper.json")
+        session["opmsg"] = (f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {inr(t['exit_bid'])} · "
+                            f"P&L {inr(t['pnl'])} (paper only, no order)", True)
+    except Exception as ex:  # noqa: BLE001
+        session["opmsg"] = (f"Could not paper-sell: {str(ex)[:150]}", False)
+    return redirect(back)
 
 
 @app.post("/paper/resume")

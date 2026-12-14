@@ -106,11 +106,80 @@ def test_stock_sl_and_eod():
     frames["AAA"] = df5(prices=p2, upto=8)
     run(led, api, datetime(2026, 12, 14, 11, 32), frames)
     assert led["trades"][0]["status"] == "SL" and led["trades"][0]["pnl"] < 0
-    led2 = BP.load_ledger(BP.Path("/nonexistent"))
+    assert led["trades"][0]["exit_date"] == "2026-12-14"
+
+
+def test_held_overnight_until_expiry_day():
+    """No 3:15 exit: the trade carries to the next day and closes at 15:15 on its expiry day."""
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    p = breakout_prices()
     frames = {"AAA": df5(prices=p, upto=6)}
-    run(led2, api, datetime(2026, 12, 14, 11, 2), frames)
-    run(led2, api, datetime(2026, 12, 14, 15, 15), frames)
-    assert led2["trades"][0]["status"] == "EOD"
+    api = Api()
+    run(led, api, datetime(2026, 12, 14, 11, 2), frames)
+    run(led, api, datetime(2026, 12, 14, 15, 15), frames)
+    run(led, api, datetime(2026, 12, 14, 15, 29), frames)
+    t = led["trades"][0]
+    assert t["status"] == "OPEN"
+    both = pd.concat([df5(day="2026-12-14", prices=p), df5(day="2026-12-31", prices=[101.0] * 25)])
+    run(led, api, datetime(2026, 12, 31, 15, 14), {"AAA": both})
+    assert t["status"] == "OPEN"
+    run(led, api, datetime(2026, 12, 31, 15, 15), {"AAA": both})
+    assert t["status"] == "EXPIRY" and t["exit_date"] == "2026-12-31" and t["exit_bid"] == api.bid
+    assert BP.summary(led)["exits"]["EXPIRY"] == 1 and BP.summary(led)["days"][0]["date"] == "2026-12-31"
+
+
+def test_stock_sl_on_a_later_day_uses_that_day_candles():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    p = breakout_prices()
+    api = Api()
+    run(led, api, datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=p, upto=6)})
+    next_day = [101.0] * 25
+    next_day[2] = 100.0                      # 9:45 candle closes below the breakout low 100.4
+    both = pd.concat([df5(day="2026-12-14", prices=p), df5(day="2026-12-15", prices=next_day, upto=1)])
+    run(led, api, datetime(2026, 12, 15, 9, 46), {"AAA": both})
+    assert led["trades"][0]["status"] == "OPEN"            # 9:15 and 9:30 candles are above the SL
+    both = pd.concat([df5(day="2026-12-14", prices=p), df5(day="2026-12-15", prices=next_day, upto=2)])
+    run(led, api, datetime(2026, 12, 15, 10, 1), {"AAA": both})
+    assert led["trades"][0]["status"] == "SL" and led["trades"][0]["exit_date"] == "2026-12-15"
+
+
+def test_still_open_after_expiry_closes_at_value_at_expiry():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    p = breakout_prices()
+    run(led, Api(), datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=p, upto=6)})
+    exp_day = df5(day="2026-12-31", prices=[103.5] * 25)
+    run(led, Api(), datetime(2027, 1, 4, 9, 20), {"AAA": pd.concat([df5(prices=p), exp_day])})
+    t = led["trades"][0]
+    assert t["status"] == "EXPIRY" and t["exit_bid"] == 3.5 and "after expiry" in t["note"]
+
+
+def test_manual_sell_at_bid_and_under_the_lock(tmp_path):
+    led = BP.load_ledger(tmp_path / "x.json")
+    run(led, Api(), datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=breakout_prices(), upto=6)})
+    BP.save_ledger(led, tmp_path / "x.json")
+    key = BP.trade_key(led["trades"][0])
+    assert key == "AAA|2026-12-14|11:02|100"
+    t = BP.sell_now(key, tmp_path / "x.json", api=Api(bid=5.5, ask=5.6), now=datetime(2026, 12, 14, 12, 0),
+                    lock=tmp_path / "lock")
+    assert t["status"] == "MANUAL" and t["exit_bid"] == 5.5 and t["pnl"] == BP.pnl_of(t)
+    back = BP.load_ledger(tmp_path / "x.json")
+    assert back["trades"][0]["status"] == "MANUAL" and back["summary"]["exits"]["MANUAL"] == 1
+    try:
+        BP.sell_now(key, tmp_path / "x.json", api=Api(), lock=tmp_path / "lock")
+        raise AssertionError("sold twice")
+    except ValueError as e:
+        assert "not open" in str(e)
+
+
+def test_manual_sell_needs_a_bid():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    run(led, Api(), datetime(2026, 12, 14, 11, 2), {"AAA": df5(prices=breakout_prices(), upto=6)})
+    try:
+        BP.manual_sell(Api(bid=0, ask=5.0), led, BP.trade_key(led["trades"][0]), datetime(2026, 12, 14, 12, 0))
+        raise AssertionError("sold with no bid")
+    except ValueError as e:
+        assert "no bid" in str(e)
+    assert led["trades"][0]["status"] == "OPEN"
 
 
 def test_wide_spread_and_late_are_skipped_and_two_a_day():
