@@ -3,6 +3,7 @@ It never changes the ledger or the paper rules, and never places an order. break
 
     view(led, today)   -> what the tab shows (pure)
     html(path, inr)    -> the tab's HTML, for web.py
+    html(path, inr, running=True) -> only the trades running now, for the top of the Paper trading tab
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
     closed = [t for t in trades if t.get("status") != "OPEN"]
     today_closed = [t for t in closed if t.get("date") == today]
     today_closed.sort(key=lambda t: t.get("exit_time") or "", reverse=True)
-    recent = sorted(closed, key=lambda t: (t.get("date") or "", t.get("exit_time") or ""), reverse=True)[:30]
+    recent = sorted(closed, key=lambda t: (t.get("date") or "", t.get("exit_time") or ""), reverse=True)[:500]
     spread = sorted([x for x in skipped if x.get("why") == "spread"],
                     key=lambda x: (x.get("date") or "", x.get("time") or ""), reverse=True)
     today_skipped = [x for x in skipped if x.get("date") == today]
@@ -91,16 +92,24 @@ TAB = """
 {% for x in v.spread %}<tr><td><b>{{ x.symbol }}</b></td><td class="num mut">{{ x.date }} {{ x.signal_time }}</td><td class="r num">{{ '%g'|format(x.strike) if x.strike is number else '–' }}</td><td class="r num">{{ x.bid|inr }} / {{ x.ask|inr }}</td><td class="r num warn">{{ x.spread_pct }}%</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No signal skipped for spread yet.</div>{% endif %}</section>
 
-{% if v.recent %}<section><details><summary>All closed trades (latest {{ v.recent|length }})</summary>
+{% if v.recent %}<section><details class="hist"><summary>History · closed trades ({{ v.recent|length }})</summary>
+<div class="histbar"><input type="date" class="histdate" aria-label="Show trades of this date"><button type="button" class="btn histall">All dates</button><span class="mut histinfo"></span></div>
 <div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Contract</th><th>Date</th><th>Exit</th><th class="r">Ask → bid</th><th class="r">P&amp;L</th></tr></thead><tbody>
-{% for t in v.recent %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}{% if t.note %} · {{ t.note }}{% endif %}</div></td><td class="num mut">{{ t.date }} {{ t.time }}</td><td><span class="pill {{ t.status }}">{{ t.status }}</span><span class="sub dim">{{ t.exit_time }}</span></td><td class="r num">{{ t.entry_ask|inr }} → {{ t.exit_bid|inr }}</td><td class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
+{% for t in v.recent %}<tr data-d="{{ t.date }}"><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}{% if t.note %} · {{ t.note }}{% endif %}</div></td><td class="num mut">{{ t.date }} {{ t.time }}</td><td><span class="pill {{ t.status }}">{{ t.status }}</span><span class="sub dim">{{ t.exit_time }}</span></td><td class="r num">{{ t.entry_ask|inr }} → {{ t.exit_bid|inr }}</td><td class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
 </tbody></table></div></details></section>{% endif %}
+"""
+
+RUNNING = """
+<section style="margin-top:0"><div class="sh"><h2>Option paper · running now<span class="count">{{ v.open|length }}</span></h2><p>Range breakout calls, paper only · today {{ v.today|length }} closed, P&amp;L <span class="{{ 'pos' if v.today_pnl>=0 else 'neg' }}">{{ v.today_pnl|inr }}</span> · <a href="#optpaper">full ledger in Option paper</a></p></div>
+{% if v.open %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Bought</th><th class="r">Ask paid</th><th class="r">Cost</th><th class="r">Target middle</th><th class="r">Stock SL</th></tr></thead><tbody>
+{% for t in v.open %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}</div></td><td class="num mut">{{ t.date }} {{ t.time }}</td><td class="r num">{{ t.entry_ask|inr }}</td><td class="r num">{{ t.cost|inr }}</td><td class="r num pos">{{ t.target_mid|inr }}</td><td class="r num neg">{{ t.stock_sl|inr }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class="empty">No option paper trade running now.</div>{% endif %}</section>
 """
 
 _env = Environment(autoescape=True)
 
 
-def html(path: Path = BP.LEDGER, inr=str, now: datetime | None = None) -> str:
+def html(path: Path = BP.LEDGER, inr=str, now: datetime | None = None, running: bool = False) -> str:
     now = now or datetime.now()
     try:
         updated = datetime.fromtimestamp(path.stat().st_mtime).strftime("%d %b %H:%M")
@@ -109,4 +118,4 @@ def html(path: Path = BP.LEDGER, inr=str, now: datetime | None = None) -> str:
     v = view(BP.load_ledger(path), now.date().isoformat(), updated)
     env = _env.overlay()
     env.filters["inr"] = inr
-    return env.from_string(TAB).render(v=v)
+    return env.from_string(RUNNING if running else TAB).render(v=v)

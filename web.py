@@ -326,11 +326,12 @@ def swing_paper():
     return out
 
 
-def option_paper_html():
-    """The Option paper tab (read only). A broken or missing ledger never breaks the rest of the page."""
+def option_paper_html(running=False):
+    """The Option paper tab, or (running=True) its open trades for the top of the Paper trading tab. Read only.
+    A broken or missing ledger never breaks the rest of the page."""
     try:
         import option_paper_view as OPV
-        return OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr)
+        return OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr, running=running)
     except Exception as ex:  # noqa: BLE001
         from html import escape
         return f'<div class="empty">Option paper ledger could not be read: {escape(str(ex)[:120])}</div>'
@@ -589,7 +590,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .tab{display:none}.tab.on{display:block}
 .checks{margin-top:10px;display:grid;gap:5px;font-size:12px}.ck{display:flex;gap:8px;align-items:baseline}.ck .chip{flex:0 0 auto}
 .chip.unk{color:var(--warn);border-color:#f59e0b55;background:#f59e0b10}
-.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.EOD{background:#f59e0b22;color:var(--warn)}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
+.pill.EXPIRY{background:#f59e0b22;color:var(--warn)}.pill.EOD{background:#f59e0b22;color:var(--warn)}
+.histbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:4px 0 10px}.histbar input{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:8px 10px;font:600 13.5px Inter,sans-serif;min-height:40px}.histbar .histinfo{font-size:12.5px}.pill.CANCELLED{background:#64748b22;color:var(--mut)}.pill.TRAIL{background:#22c55e22;color:var(--pos)}
 .dists{display:block;font-size:11.5px;margin-top:2px}
 .slctl{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
 .slctl select{background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:9px 10px;font:600 13.5px Inter,sans-serif;min-height:40px}
@@ -742,6 +744,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>
 
 <div class="tab" id="tab-paper">
+{{ orunning|safe }}
 {% if guard %}<section>{% if guard.paused %}<div class="why neg" style="margin-bottom:8px"><b>Safety stop is on</b> since {{ guard.since }}: paper is {{ guard.drawdown|inr }} below its peak {{ guard.peak|inr }} (limit {{ guard.limit|inr }}). No new paper trades until you resume; open trades keep their SL and target.
 <form method="post" action="/paper/resume" style="margin-top:8px"><button class="btn primary">Resume paper trading</button></form></div>
 {% else %}<div class="why mut" style="margin-bottom:8px">Safety stop: new paper trades pause if paper falls {{ guard.limit|inr }} below its peak · now {{ guard.drawdown|inr }} below the peak {{ guard.peak|inr }}</div>{% endif %}</section>{% endif %}
@@ -797,13 +800,19 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="kpi"><div class="l">Realised P&amp;L</div><div class="v num {{ 'pos' if o.realised>=0 else 'neg' }}">{{ o.realised|round|int|inr }}</div><div class="s">{{ o.closed }} closed · win {{ o.win if o.win is not none else '–' }}{% if o.win is not none %}%{% endif %}</div></div>
  <div class="kpi"><div class="l">Profit factor</div><div class="v num">{{ o.pf if o.pf is not none else '–' }}</div><div class="s">closed trades</div></div>
 </div>
-{% if o.rows %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Date</th><th class="r">Lot</th><th class="r">Entry prem.</th><th class="r">Cost</th><th class="r">Break-even</th><th>Status</th><th class="r">Premium · time</th><th class="r">P&amp;L</th></tr></thead><tbody>
-{% for r in o.rows %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div>{% if r.open %}<div style="font-size:11.5px" class="mut">prem. SL {{ r.PremSL|inr if r.PremSL else '–' }} · tgt {{ r.TgtLow|inr if r.TgtLow else '–' }}–{{ r.TgtHigh|inr if r.TgtHigh else '–' }}{% if r.RiskSL %} · risk {{ r.RiskSL|inr }}{% endif %}</div><div style="font-size:11.5px" class="{{ 'pos' if r.TrailFloor else 'dim' }}">{% if r.TrailFloor %}Profit lock {{ r.TrailFloor|inr }} · peak {{ r.PeakPnL|inr }}{% else %}Profit lock starts at +{{ trail_start|inr }}{% endif %}</div>{% endif %}</td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
+{% set orun = o.rows|selectattr("open")|list %}{% set odone = o.rows|rejectattr("open")|list %}
+{% if orun %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Date</th><th class="r">Lot</th><th class="r">Entry prem.</th><th class="r">Cost</th><th class="r">Break-even</th><th>Status</th><th class="r">Premium · time</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for r in orun %}<tr><td><b>{{ r.Contract }}</b><div class="dim" style="font-size:11.5px">stock SL {{ r.UnderlyingSL|inr }} · tgt {{ r.UnderlyingTarget|inr }}</div>{% if r.open %}<div style="font-size:11.5px" class="mut">prem. SL {{ r.PremSL|inr if r.PremSL else '–' }} · tgt {{ r.TgtLow|inr if r.TgtLow else '–' }}–{{ r.TgtHigh|inr if r.TgtHigh else '–' }}{% if r.RiskSL %} · risk {{ r.RiskSL|inr }}{% endif %}</div><div style="font-size:11.5px" class="{{ 'pos' if r.TrailFloor else 'dim' }}">{% if r.TrailFloor %}Profit lock {{ r.TrailFloor|inr }} · peak {{ r.PeakPnL|inr }}{% else %}Profit lock starts at +{{ trail_start|inr }}{% endif %}</div>{% endif %}</td><td class="num mut">{{ r.Date }}</td><td class="r num">{{ r.Lot }}×{{ r.Lots }}</td><td class="r num">{{ r.Entry|inr }}</td><td class="r num">{{ r.Cost|inr }}</td><td class="r num">{{ r.Breakeven|inr }}</td>
 <td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td>
 {% if r.open %}<td class="r num livef" data-fid="{{ r.SecurityId }}" data-kind="popt" data-entry="{{ r.Entry }}" data-units="{{ r.units }}"><span class="ltp">{{ r.LastPrice|inr }}</span><span class="sub dim">{{ r.LastTime }}</span></td>
 <td class="r num poptpnl {{ 'pos' if r.pnl>=0 else 'neg' }}" data-fid="{{ r.SecurityId }}">{{ r.pnl|round|int|inr }}</td>
 {% else %}<td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td>{% endif %}</tr>{% endfor %}
-</tbody></table></div>{% else %}<div class="empty">No options paper trades yet.</div>{% endif %}
+</tbody></table></div>{% else %}<div class="empty">No option of a swing pick running now.</div>{% endif %}
+{% if odone %}<details class="hist" style="margin-top:10px"><summary>History · closed and cancelled ({{ odone|length }})</summary>
+<div class="histbar"><input type="date" class="histdate" aria-label="Show trades of this date"><button type="button" class="btn histall">All dates</button><span class="mut histinfo"></span></div>
+<div class="tbl" style="margin-bottom:12px"><table><thead><tr><th>Contract</th><th>Date</th><th>Status</th><th class="r">Exit · date</th><th class="r">P&amp;L</th></tr></thead><tbody>
+{% for r in odone %}<tr data-d="{{ (r.Date or '')[:10] }} {{ (r.ExitDate or '')[:10] }}"><td><b>{{ r.Contract }}</b></td><td class="num mut">{{ r.Date }}</td><td><span class="pill {{ r.Status }}">{{ r.Status }}</span></td><td class="r num">{{ r.Exit|inr if r.Exit else '–' }}<span class="sub dim">{{ r.ExitDate }}</span></td><td class="r num {{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|round|int|inr }}</td></tr>{% endfor %}
+</tbody></table></div></details>{% endif %}
 </section>
 </div>
 
@@ -1132,6 +1141,16 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   }
   setTimeout(poll, busy?20000:120000);
 })();
+document.querySelectorAll('.hist').forEach(function(h){
+  var inp=h.querySelector('.histdate'), all=h.querySelector('.histall'), info=h.querySelector('.histinfo');
+  var rows=[].slice.call(h.querySelectorAll('tr[data-d]'));
+  function apply(){
+    var d=inp.value, n=0;
+    rows.forEach(function(r){var on=!d||(' '+r.getAttribute('data-d')+' ').indexOf(' '+d+' ')>=0; r.style.display=on?'':'none'; if(on)n++});
+    info.textContent=d?(n?n+' trade(s) on '+d:'No trade on '+d):rows.length+' trade(s), all dates';
+  }
+  inp.addEventListener('change',apply); all.addEventListener('click',function(){inp.value='';apply()}); apply();
+});
 document.querySelectorAll('.tbl table').forEach(function(t){
   var h=[].map.call(t.querySelectorAll('thead th'),function(x){return x.textContent});
   t.querySelectorAll('tbody tr').forEach(function(r){[].forEach.call(r.children,function(c,i){c.setAttribute('data-l',h[i]||'')})});
@@ -1316,7 +1335,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html())
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(), orunning=option_paper_html(running=True))
 
 
 @app.post("/rules/use")
