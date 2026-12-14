@@ -106,14 +106,14 @@ NOW_NOTE = ("Now = the option's bid when the minute check last ran (every minute
             "the exit is still a 15-minute stock close below the stock SL")
 
 TAB = """
-<div class="sh"><h2>Option paper · range breakout call</h2><p>Paper only, no orders · v2 breakout on 15-minute candles · nearest-month ATM call bought at the ask (next month's when the nearest expiry is {{ v.rules.roll }} days away or less) · held overnight and sold at the bid when the middle price is +{{ v.rules.target }}% (TARGET), on a 15-minute close below the breakout candle's low (SL), at {{ v.rules.eod }} on the expiry day (EXPIRY) or with your Sell button (MANUAL) · at most {{ v.rules.max_new }} signals a day · skipped if bid-ask gap is over {{ v.rules.spread|round(1) }}%{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
+<div class="sh"><h2>Option paper · range breakout call</h2><p>Paper only, no orders · v2 breakout on 15-minute candles · nearest-month ATM call bought at the ask (next month's when the nearest expiry is {{ v.rules.roll }} days away or less) · sold the same day at the bid when the middle price is +{{ v.rules.target }}% (TARGET), on a 15-minute close below the breakout candle's low (SL), at {{ v.rules.eod }} (EOD) or with your Sell button (MANUAL) · at most {{ v.rules.max_new }} signals a day · skipped if bid-ask gap is over {{ v.rules.spread|round(1) }}%{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
 {% if v.msg %}<div class="notice {{ 'ready' if v.msg_ok else '' }}">{{ v.msg }}</div>{% endif %}
 {% set s = v.sum %}
 <div class="kpis" style="margin-bottom:12px">
  <div class="kpi"><div class="l">Today's P&amp;L</div><div class="v num {{ 'pos' if v.today_pnl>=0 else 'neg' }}">{{ v.today_pnl|inr }}</div><div class="s">{{ v.today|length }} closed · {{ v.today_wins }} win · {{ v.open|length }} open · {{ v.today_used }}/{{ v.rules.max_new }} signals used</div></div>
  <div class="kpi"><div class="l">Total P&amp;L</div><div class="v num {{ 'pos' if s.total_pnl>=0 else 'neg' }}">{{ s.total_pnl|inr }}</div><div class="s">{{ s.trades }} closed trades · after charges</div></div>
  <div class="kpi"><div class="l">Win rate</div><div class="v num">{{ s.win_rate if s.win_rate is not none else '–' }}{% if s.win_rate is not none %}%{% endif %}</div><div class="s">PF {{ s.profit_factor if s.profit_factor is not none else '–' }}</div></div>
- <div class="kpi"><div class="l">Exits</div><div class="v num" style="font-size:19px"><span class="pos">{{ s.exits.TARGET }}</span> · <span class="neg">{{ s.exits.SL }}</span> · <span class="warn">{{ s.exits.EXPIRY }}</span> · {{ s.exits.MANUAL }}</div><div class="s">target · stock SL · expiry · your sell{% if s.exits.EOD %} · {{ s.exits.EOD }} old 3:15 close{% endif %}</div></div>
+ <div class="kpi"><div class="l">Exits</div><div class="v num" style="font-size:19px"><span class="pos">{{ s.exits.TARGET }}</span> · <span class="neg">{{ s.exits.SL }}</span> · <span class="warn">{{ s.exits.EOD }}</span> · {{ s.exits.MANUAL }}</div><div class="s">target · stock SL · 3:15 close · your sell{% if s.exits.EXPIRY %} · {{ s.exits.EXPIRY }} at expiry (old rule){% endif %}</div></div>
 </div>
 {% if v.last_candle %}<div class="why mut" style="margin-bottom:8px">Signals checked up to the candle closing {{ v.last_candle }} today.</div>{% endif %}
 
