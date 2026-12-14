@@ -226,3 +226,32 @@ def test_minute_check_keeps_the_last_price_and_changes_no_exit():
     assert t["status"] == "OPEN"
     assert t["live"] | {} == {"at": "2026-12-14 11:07", "bid": 4.5, "ask": 4.6, "mid": 4.55, "ltp": 4.5,
                               "spot": None, "delta": None, "gamma": None}
+
+
+def test_near_expiry_rolls_to_next_month_within_7_days():
+    exps = ["2026-12-29", "2027-01-27", "2027-02-24"]
+    d = lambda s: datetime.fromisoformat(s).date()
+    assert BP.near_expiry(exps, d("2026-12-21"), BP.ROLL_DAYS) == "2026-12-29"   # 8 days away: nearest
+    assert BP.near_expiry(exps, d("2026-12-22"), BP.ROLL_DAYS) == "2027-01-27"   # 7 days away: next month
+    assert BP.near_expiry(exps, d("2026-12-29"), BP.ROLL_DAYS) == "2027-01-27"   # expiry day itself
+    assert BP.near_expiry(["2026-12-29"], d("2026-12-24"), BP.ROLL_DAYS) == "2026-12-29"  # no later one
+    assert BP.near_expiry(exps, d("2026-12-22")) == "2026-12-29"                 # no roll asked
+
+
+def test_new_trade_near_expiry_takes_the_next_month_and_holds_to_it():
+    class Api2(Api):
+        def expiries(self, sid):
+            return ["2026-12-29", "2027-01-27"]
+
+        def option_chain(self, sid, expiry):
+            self.asked = expiry
+            return super().option_chain(sid, expiry)
+
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    frames = {"AAA": df5(day="2026-12-23", prices=breakout_prices(), upto=6)}
+    api = Api2()
+    run(led, api, datetime(2026, 12, 23, 11, 2), frames)
+    t = led["trades"][0]
+    assert t["expiry"] == "2027-01-27" and api.asked == "2027-01-27"
+    run(led, api, datetime(2026, 12, 29, 15, 20), {})        # the near-month expiry day passes: still open
+    assert t["status"] == "OPEN"

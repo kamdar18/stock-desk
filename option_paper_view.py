@@ -90,7 +90,8 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
             "sum": s, "days": list(reversed(s["days"]))[:15], "recent": recent,
             "spread": spread[:20], "spread_n": len(spread), "updated": updated, "today_date": today,
             "rules": {"target": round(BP.TARGET * 100), "spread": round(BP.MAX_SPREAD * 100, 1), "kinds": BP.EXIT_KINDS,
-                      "eod": BP.EOD.strftime("%H:%M"), "max_new": IB.MAX_NEW, "late": BP.LATE_MIN}}
+                      "eod": BP.EOD.strftime("%H:%M"), "max_new": IB.MAX_NEW, "late": BP.LATE_MIN,
+                      "roll": BP.ROLL_DAYS}}
 
 
 
@@ -105,7 +106,7 @@ NOW_NOTE = ("Now = the option's bid when the minute check last ran (every minute
             "the exit is still a 15-minute stock close below the stock SL")
 
 TAB = """
-<div class="sh"><h2>Option paper · range breakout call</h2><p>Paper only, no orders · v2 breakout on 15-minute candles · nearest-month ATM call bought at the ask · held overnight and sold at the bid when the middle price is +{{ v.rules.target }}% (TARGET), on a 15-minute close below the breakout candle's low (SL), at {{ v.rules.eod }} on the expiry day (EXPIRY) or with your Sell button (MANUAL) · at most {{ v.rules.max_new }} signals a day · skipped if bid-ask gap is over {{ v.rules.spread|round(1) }}%{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
+<div class="sh"><h2>Option paper · range breakout call</h2><p>Paper only, no orders · v2 breakout on 15-minute candles · nearest-month ATM call bought at the ask (next month's when the nearest expiry is {{ v.rules.roll }} days away or less) · held overnight and sold at the bid when the middle price is +{{ v.rules.target }}% (TARGET), on a 15-minute close below the breakout candle's low (SL), at {{ v.rules.eod }} on the expiry day (EXPIRY) or with your Sell button (MANUAL) · at most {{ v.rules.max_new }} signals a day · skipped if bid-ask gap is over {{ v.rules.spread|round(1) }}%{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
 {% if v.msg %}<div class="notice {{ 'ready' if v.msg_ok else '' }}">{{ v.msg }}</div>{% endif %}
 {% set s = v.sum %}
 <div class="kpis" style="margin-bottom:12px">

@@ -6,7 +6,8 @@ The rule is the one that passed the option backtest (option_backtest.py, fixed t
      and width chosen in reports/breakout_v2.json), the first candle up to the one closing at 14:30 that closes
      above the range high. Stocks with options only, at most 2 signals a day (earliest first, then higher RVOL).
   Entry: once that candle's data is in (the 15-minute Stock list update), the nearest-month call at the strike
-     nearest the stock price, bought at the live ASK. Skipped when the bid-ask gap is more than 2% of the
+     nearest the stock price, bought at the live ASK. When the nearest expiry is 7 days away or less, the next
+     month's call instead (Hardik, 14 Dec 2026; the backtest always took the nearest month). Skipped when the bid-ask gap is more than 2% of the
      middle price: the backtest took 1% of the premium on each side, so up to 2% between bid and ask.
      A signal that uses one of the 2 a day still counts when it is skipped, as in the backtest.
   Exits, checked every minute, sold at the live BID. A trade is held overnight, up to its expiry day
@@ -49,6 +50,7 @@ TF_CACHE = HERE / "tf_cache"                                # 5-minute candles, 
 TARGET = 0.20
 MAX_SPREAD = 0.02           # (ask - bid) / middle price
 LATE_MIN = 20               # minutes after the signal candle closed: later than this, it is not entered
+ROLL_DAYS = 7               # nearest expiry this many days away or less: buy the next month's call
 EOD = dtime(15, 15)          # no new entries from here; on the expiry day, open trades close here
 EXIT_KINDS = ("TARGET", "SL", "EXPIRY", "MANUAL", "EOD")   # EOD: trades closed by the old same-day rule
 LOCK = HERE / "logs" / "breakout_paper.run.lock"           # the same lock run_breakoutpaper.sh takes
@@ -174,9 +176,12 @@ def spread_of(q: dict) -> float | None:
     return (q["ask"] - q["bid"]) / q["mid"] if q and q.get("mid") else None
 
 
-def near_expiry(expiries, today: date) -> str | None:
+def near_expiry(expiries, today: date, roll_days: int = 0) -> str | None:
+    """The nearest expiry from today; one that is roll_days away or less is passed over for the next one
+    (kept only if there is no later one)."""
     ds = sorted(str(e)[:10] for e in expiries or [] if str(e)[:10] >= today.isoformat())
-    return ds[0] if ds else None
+    far = [d for d in ds if (date.fromisoformat(d) - today).days > roll_days]
+    return far[0] if far else (ds[-1] if ds else None)
 
 
 def pnl_of(t: dict) -> int:
@@ -361,7 +366,7 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
                     led["skipped"].append(base | {"why": "late"})
                     continue
                 try:
-                    exp = near_expiry(api.expiries(sid), now.date())
+                    exp = near_expiry(api.expiries(sid), now.date(), ROLL_DAYS)
                     q = call_quote(chain(sid, exp), spot=s["close"]) if exp else None
                 except Exception as e:
                     led["skipped"].append(base | {"why": "Dhan error", "error": str(e)[:100]})
