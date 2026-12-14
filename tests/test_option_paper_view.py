@@ -89,3 +89,47 @@ def test_text_from_the_ledger_is_escaped(tmp_path):
 def test_web_has_the_tab():
     src = (BP.HERE / "web.py").read_text(encoding="utf-8")
     assert 'href="#optpaper"' in src and 'id="tab-optpaper"' in src and "opaper=option_paper_html()" in src
+
+
+def test_running_part_shows_only_open_trades(tmp_path):
+    f = tmp_path / "breakout_paper.json"
+    BP.save_ledger(ledger_with_everything(), f)
+    out = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0), running=True)
+    assert "Option paper · running now" in out and "DDD 100 CE" in out
+    assert "CCC 100 CE" not in out and "AAA 100 CE" not in out and "BBB" not in out
+    empty = OPV.html(tmp_path / "missing.json", inr=inr, running=True)
+    assert "No option paper trade running now." in empty
+
+
+def test_paper_tab_lists_only_running_swing_options_up_top():
+    """Closed and cancelled swing option trades go under a closed list; running ones stay in the main table."""
+    import ast
+    import jinja2
+    src = (BP.HERE / "web.py").read_text(encoding="utf-8")
+    assert "orunning=option_paper_html(running=True)" in src and "{{ orunning|safe }}" in src
+    page = next(n.value.value for n in ast.parse(src).body
+                if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "PAGE")
+    i, j = page.index('<div class="tab" id="tab-paper">'), page.index('<div class="tab" id="tab-optpaper">')
+    part = page[page.index("{% set o = sp.op %}", i):j - len("</div>\n\n")]
+    env = jinja2.Environment(autoescape=True)
+    env.filters["inr"] = lambda x: x if isinstance(x, jinja2.Undefined) else inr(x)
+    rows = [{"Contract": "RUNX 100 CE", "Status": "OPEN", "open": True, "pnl": 0, "Date": "2026-12-14"},
+            {"Contract": "OLDX 200 CE", "Status": "CANCELLED", "open": False, "pnl": 0, "Date": "2026-12-11"},
+            {"Contract": "DONEX 300 CE", "Status": "TARGET", "open": False, "pnl": 500, "Date": "2026-12-12"}]
+    op = {"rows": rows, "open": 1, "closed": 1, "realised": 500, "open_pnl": 0, "win": 100, "pf": None, "used": 1000}
+    out = env.from_string(part).render(sp={"op": op}, max_opts=1, opt_target=1000, trail_start=500, hold_days=15)
+    main, closed = out.split("History · closed and cancelled (2)")
+    assert "RUNX 100 CE" in main and "OLDX" not in main and "DONEX" not in main
+    assert "OLDX 200 CE" in closed and "DONEX 300 CE" in closed and "RUNX" not in closed
+    assert 'data-d="2026-12-11 "' in closed and 'class="histdate"' in closed
+    none_open = env.from_string(part).render(sp={"op": op | {"rows": rows[1:]}}, max_opts=1, opt_target=1000,
+                                             trail_start=500, hold_days=15)
+    assert "No option of a swing pick running now." in none_open
+
+
+def test_history_rows_carry_their_date(tmp_path):
+    f = tmp_path / "breakout_paper.json"
+    BP.save_ledger(ledger_with_everything(), f)
+    out = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0))
+    hist = out[out.index("History · closed trades (2)"):]
+    assert 'class="histdate"' in hist and 'data-d="2026-12-15"' in hist and 'data-d="2026-12-14"' in hist
