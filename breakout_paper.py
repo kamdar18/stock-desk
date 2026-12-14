@@ -9,10 +9,13 @@ The rule is the one that passed the option backtest (option_backtest.py, fixed t
      nearest the stock price, bought at the live ASK. Skipped when the bid-ask gap is more than 2% of the
      middle price: the backtest took 1% of the premium on each side, so up to 2% between bid and ask.
      A signal that uses one of the 2 a day still counts when it is skipped, as in the backtest.
-  Exits, checked every minute, sold at the live BID:
+  Exits, checked every minute, sold at the live BID. A trade is held overnight, up to its expiry day
+  (Hardik, 14 Dec 2026: no 3:15 exit; the backtest closed every trade at 15:15 the same day):
      TARGET: the middle price is 20% above the middle price at entry.
-     SL: a 15-minute candle of the stock closes below the breakout candle's low.
-     EOD: 15:15.
+     SL: a 15-minute candle of the stock closes below the breakout candle's low (any day while held).
+     EXPIRY: 15:15 on the option's expiry day (if it is somehow still open after that day, it is closed at
+        its value at expiry: the stock's last close on that day minus the strike, not below 0).
+     MANUAL: Hardik's Sell button on the website (manual_sell), at the live bid.
   P&L: 1 lot at today's lot size, after brokerage and charges (the same charges as the backtest).
 
 The ledger is reports/breakout_paper.json (every trade, every skipped signal and why, and the totals).
@@ -20,6 +23,7 @@ The ledger is reports/breakout_paper.json (every trade, every skipped signal and
     python breakout_paper.py          # one check (cron every minute, 9:15-15:30 Mon-Fri)
     python breakout_paper.py --force  # one check even outside market hours
     python breakout_paper.py show     # the ledger on screen
+    python breakout_paper.py sell KEY # paper-sell one open trade now at the bid (KEY from trade_key)
 """
 from __future__ import annotations
 
@@ -45,7 +49,9 @@ TF_CACHE = HERE / "tf_cache"                                # 5-minute candles, 
 TARGET = 0.20
 MAX_SPREAD = 0.02           # (ask - bid) / middle price
 LATE_MIN = 20               # minutes after the signal candle closed: later than this, it is not entered
-EOD = dtime(15, 15)
+EOD = dtime(15, 15)          # no new entries from here; on the expiry day, open trades close here
+EXIT_KINDS = ("TARGET", "SL", "EXPIRY", "MANUAL", "EOD")   # EOD: trades closed by the old same-day rule
+LOCK = HERE / "logs" / "breakout_paper.run.lock"           # the same lock run_breakoutpaper.sh takes
 DEFAULT_RULES = {"bars": 4, "width": 1.5}
 
 
@@ -193,10 +199,11 @@ def summary(led: dict) -> dict:
     wins = [t["pnl"] for t in closed if t["pnl"] > 0]
     loss = [t["pnl"] for t in closed if t["pnl"] <= 0]
     days, run = [], 0
-    for d in sorted({t["date"] for t in closed}):
-        p = sum(t["pnl"] for t in closed if t["date"] == d)
+    out_day = lambda t: t.get("exit_date") or t["date"]          # P&L counts on the day the trade closed
+    for d in sorted({out_day(t) for t in closed}):
+        p = sum(t["pnl"] for t in closed if out_day(t) == d)
         run += p
-        days.append({"date": d, "trades": sum(1 for t in closed if t["date"] == d), "pnl": p, "running": run})
+        days.append({"date": d, "trades": sum(1 for t in closed if out_day(t) == d), "pnl": p, "running": run})
     why = {}
     for s in led["skipped"]:
         why[s["why"]] = why.get(s["why"], 0) + 1
@@ -204,7 +211,7 @@ def summary(led: dict) -> dict:
             "win_rate": round(100 * len(wins) / len(closed), 1) if closed else None,
             "profit_factor": round(sum(wins) / -sum(loss), 2) if loss and sum(loss) < 0 else None,
             "total_pnl": sum(t["pnl"] for t in closed), "exits": {r: sum(1 for t in closed if t["status"] == r)
-                                                                   for r in ("TARGET", "SL", "EOD")},
+                                                                   for r in EXIT_KINDS},
             "skipped": why, "days": days}
 
 
@@ -281,27 +288,34 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
             say(f"  {t['symbol']}: Dhan option chain error: {str(e)[:100]}")
             q = None
         why = None
-        if t["date"] != today or now.time() >= EOD:
-            why = "EOD"
-        else:
-            m = mtime(t["symbol"])
-            got = closes_after(df5(t["symbol"]), today, max(t["slot"], t.get("checked", t["slot"])),
-                               ready_slot(today, m, now))
-            if got:
-                t["checked"] = got[-1][0]
-            if any(cl < t["stock_sl"] for _, cl in got):
-                why = "SL"
-            elif q and q["mid"] and q["mid"] >= t["target_mid"]:
-                why = "TARGET"
+        expiry = str(t.get("expiry") or "")[:10]
+        if expiry and today > expiry:        # expiry day passed with no check: value at expiry
+            close_expired(t, df5(t["symbol"]), now)
+            say(f"  PAPER EXIT {t['symbol']} {t['strike']:g} CE EXPIRY (after expiry): {t['exit_bid']}, P&L {t['pnl']:,}")
+            continue
+        df = df5(t["symbol"])
+        if t["date"] == today:
+            after = max(t["slot"], t.get("checked", t["slot"]))
+        else:                                # held overnight: today's candles from the first one
+            after = t.get("checked", -1) if t.get("checked_day") == today else -1
+        got = closes_after(df, today, after, ready_slot(today, mtime(t["symbol"]), now))
+        if got:
+            t["checked"], t["checked_day"] = got[-1][0], today
+        if any(cl < t["stock_sl"] for _, cl in got):
+            why = "SL"
+        elif q and q["mid"] and q["mid"] >= t["target_mid"]:
+            why = "TARGET"
+        elif today == expiry and now.time() >= EOD:
+            why = "EXPIRY"
         if why is None:
             continue
         if not q or q["bid"] <= 0:
-            last_try = why == "EOD" and (t["date"] != today or now.time() >= dtime(15, 29))
+            last_try = why == "EXPIRY" and now.time() >= dtime(15, 29)
             if not last_try:
                 continue                     # no bid yet: try again next minute
             t["note"] = "no bid at the close: sold at the last traded price"
             q = {"bid": (q or {}).get("ltp") or 0.0, "ask": (q or {}).get("ask") or 0.0}
-        t.update({"status": why, "exit_time": now.strftime("%H:%M"), "exit_bid": round(q["bid"], 2),
+        t.update({"status": why, "exit_time": now.strftime("%H:%M"), "exit_date": today, "exit_bid": round(q["bid"], 2),
                   "exit_ask": round(q.get("ask") or 0, 2)})
         t["pnl"] = pnl_of(t)
         say(f"  PAPER EXIT {t['symbol']} {t['strike']:g} CE {why}: bid {t['exit_bid']}, P&L {t['pnl']:,}")
@@ -359,6 +373,71 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
     return led
 
 
+def close_expired(t: dict, df5, now: datetime) -> None:
+    """A trade still open after its expiry day: closed at its value at expiry (stock close - strike, >= 0)."""
+    expiry = str(t["expiry"])[:10]
+    days, O, H, L, C, V = candles15(df5)
+    last = None
+    if expiry in days:
+        row = C[days.index(expiry)]
+        done = row[~np.isnan(row)]
+        last = float(done[-1]) if len(done) else None
+    value = max(0.0, last - t["strike"]) if last is not None else 0.0
+    t.update({"status": "EXPIRY", "exit_time": now.strftime("%H:%M"), "exit_date": now.date().isoformat(),
+              "exit_bid": round(value, 2), "exit_ask": 0.0,
+              "note": "closed after expiry at its value at expiry" + ("" if last is not None else
+                                                                       " (no stock price for that day: 0)")})
+    t["pnl"] = pnl_of(t)
+
+
+def trade_key(t: dict) -> str:
+    return f"{t['symbol']}|{t['date']}|{t['time']}|{t['strike']:g}"
+
+
+def manual_sell(api, led: dict, key: str, now: datetime) -> dict:
+    """Hardik's Sell button: close one open paper trade now at the live bid. Paper only, no order.
+    Returns the trade, or raises ValueError with a reason to show him."""
+    t = next((t for t in led["trades"] if t["status"] == "OPEN" and trade_key(t) == key), None)
+    if t is None:
+        raise ValueError("this trade is not open any more")
+    q = call_quote(api.option_chain(t["sec_id"], t["expiry"]), strike=t["strike"])
+    if not q or q["bid"] <= 0:
+        raise ValueError("no bid for this option right now, try again in a minute")
+    t.update({"status": "MANUAL", "exit_time": now.strftime("%H:%M"), "exit_date": now.date().isoformat(),
+              "exit_bid": round(q["bid"], 2), "exit_ask": round(q.get("ask") or 0, 2)})
+    t["pnl"] = pnl_of(t)
+    return t
+
+
+def sell_now(key: str, path: Path = LEDGER, api=None, now: datetime | None = None, lock: Path = LOCK) -> dict:
+    """manual_sell under the same lock as the minute check, so neither overwrites the other's change."""
+    import fcntl
+    import time as _time
+    now = now or datetime.now()
+    if api is None:
+        import telegram_notify as T
+        from dhan_api import DhanData
+        env = T.read_env_file()
+        api = DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", ""))
+    lock.parent.mkdir(exist_ok=True)
+    with open(lock, "a") as fh:
+        for _ in range(180):                 # the minute check can take a minute with many trades open
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                _time.sleep(0.5)
+        else:
+            raise ValueError("the minute check is still running, try again")
+        try:
+            led = load_ledger(path)
+            t = manual_sell(api, led, key, now)
+            save_ledger(led, path)
+            return t
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def show(led: dict) -> None:
     s = summary(led)
     print("Option breakout paper trading (paper only, no orders).")
@@ -370,7 +449,7 @@ def show(led: dict) -> None:
         print(f"    {d['date']}: {d['trades']} trade(s), P&L {d['pnl']:>8,}, running {d['running']:>9,}")
     for t in led["trades"][-10:]:
         out = (f"{t['status']} at {t['exit_time']}, bid {t['exit_bid']}, P&L {t['pnl']:,}" if t["status"] != "OPEN"
-               else f"OPEN, target middle {t['target_mid']}")
+               else f"OPEN, target middle {t['target_mid']}, expiry {t.get('expiry')}")
         print(f"    {t['date']} {t['time']} {t['symbol']} {t['strike']:g} CE x {t['lot']}: ask {t['entry_ask']} "
               f"(gap {t['spread_pct']}%) -> {out}")
     for x in led["skipped"][-5:]:
@@ -386,6 +465,10 @@ def main(argv: list) -> None:
     os.chdir(HERE)
     if argv[:1] == ["show"]:
         show(load_ledger())
+        return
+    if argv[:1] == ["sell"] and len(argv) > 1:
+        t = sell_now(argv[1])
+        print(f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {t['exit_bid']}, P&L {t['pnl']:,}")
         return
     now = datetime.now()
     if "--force" not in argv and not market_open(now):
