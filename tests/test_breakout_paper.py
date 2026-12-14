@@ -203,3 +203,26 @@ def test_save_and_show(tmp_path, capsys, monkeypatch):
     assert back["summary"]["open"] == 1
     BP.show(back)
     assert "AAA 100 CE x 1000" in capsys.readouterr().out
+
+
+def test_call_quote_carries_greeks_and_the_stock_price():
+    chain = {"last_price": 1905.0, "oc": {"1900.000000": {"ce": {"top_bid_price": 38.0, "top_ask_price": 38.6,
+                                                                 "last_price": 38.2,
+                                                                 "greeks": {"delta": 0.52, "gamma": 0.003}}}}}
+    q = BP.call_quote(chain, strike=1900)
+    assert (q["delta"], q["gamma"], q["spot"]) == (0.52, 0.003, 1905.0)
+    assert BP.call_quote({"oc": chain["oc"] | {"1900.000000": {"ce": {"top_bid_price": 1, "top_ask_price": 2}}}},
+                         strike=1900)["delta"] is None
+
+
+def test_minute_check_keeps_the_last_price_and_changes_no_exit():
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    frames = {"AAA": df5(prices=breakout_prices(), upto=6)}
+    api = Api()
+    run(led, api, datetime(2026, 12, 14, 11, 2), frames)
+    api.bid, api.ask = 4.5, 4.6
+    run(led, api, datetime(2026, 12, 14, 11, 7), frames)
+    t = led["trades"][0]
+    assert t["status"] == "OPEN"
+    assert t["live"] | {} == {"at": "2026-12-14 11:07", "bid": 4.5, "ask": 4.6, "mid": 4.55, "ltp": 4.5,
+                              "spot": None, "delta": None, "gamma": None}

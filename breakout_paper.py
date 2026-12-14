@@ -155,8 +155,19 @@ def call_quote(chain: dict, strike: float | None = None, spot: float | None = No
         k, ce = hit[0]
     bid, ask = float(ce.get("top_bid_price") or 0), float(ce.get("top_ask_price") or 0)
     mid = (bid + ask) / 2 if bid > 0 and ask > 0 else None
+    g = ce.get("greeks") or {}
     return {"strike": k, "bid": bid, "ask": ask, "mid": round(mid, 4) if mid else None,
-            "ltp": float(ce.get("last_price") or 0)}
+            "ltp": float(ce.get("last_price") or 0),
+            "delta": _num(g.get("delta")), "gamma": _num(g.get("gamma")),
+            "spot": _num((chain or {}).get("last_price"))}
+
+
+def _num(x) -> float | None:
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x else None
 
 
 def spread_of(q: dict) -> float | None:
@@ -293,6 +304,9 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
             close_expired(t, df5(t["symbol"]), now)
             say(f"  PAPER EXIT {t['symbol']} {t['strike']:g} CE EXPIRY (after expiry): {t['exit_bid']}, P&L {t['pnl']:,}")
             continue
+        if q:                                # for the website only: last price seen, no effect on exits
+            t["live"] = {"at": now.strftime("%Y-%m-%d %H:%M"), "bid": q["bid"], "ask": q["ask"], "mid": q["mid"],
+                         "ltp": q["ltp"], "spot": q.get("spot"), "delta": q.get("delta"), "gamma": q.get("gamma")}
         df = df5(t["symbol"])
         if t["date"] == today:
             after = max(t["slot"], t.get("checked", t["slot"]))

@@ -156,3 +156,40 @@ def test_closed_on_a_later_day_counts_on_its_exit_day():
     v = OPV.view(led, "2026-12-15")
     assert {t["symbol"] for t in v["today"]} == {"AAA", "CCC"}
     assert [d["date"] for d in v["days"]] == ["2026-12-15"]
+
+
+def _open_trade(**live):
+    return {"symbol": "BAJAJFINSV", "date": "2026-12-14", "time": "10:34", "signal_time": "10:30", "strike": 1900.0,
+            "expiry": "2026-12-29", "lot": 300, "entry_ask": 41.35, "entry_bid": 40.9, "entry_mid": 41.13,
+            "target_mid": 49.41, "stock_sl": 1876.5, "spread_pct": 1.1, "status": "OPEN", "pnl": 0,
+            "live": {"at": "2026-12-14 14:52", "bid": 38.0, "ask": 38.6, "mid": 38.3, "ltp": 38.2,
+                     "spot": 1905.0, "delta": 0.5, "gamma": 0.0} | live}
+
+
+def test_open_trade_shows_price_pnl_and_an_sl_estimate_now():
+    import option_backtest as OB
+    n = OPV.live_of(_open_trade())
+    assert n["price"] == 38.0 and not n["from_ltp"]
+    assert n["pnl"] == round((38.0 - 41.35) * 300 - OB.charges(41.35, 38.0, 300)) and n["pnl"] < 0
+    assert n["pct"] == round(100 * n["pnl"] / (41.35 * 300), 1)
+    assert n["sl_est"] == round(38.3 - 0.5 * 28.5, 2)          # stock 1905 -> 1876.5, delta 0.5
+    assert n["sl_gap"] == round(100 * 28.5 / 1905, 2) and not n["delta_guess"]
+    g = OPV.live_of(_open_trade(gamma=0.004))["sl_est"]
+    assert g == round(38.3 - 0.5 * 28.5 + 0.5 * 0.004 * 28.5 ** 2, 2)
+    assert OPV.live_of(_open_trade(delta=None))["delta_guess"]
+    assert OPV.live_of(_open_trade(bid=0, ask=0, mid=None))["from_ltp"]
+    t = _open_trade()
+    del t["live"]
+    assert OPV.live_of(t) is None
+
+
+def test_open_now_table_and_running_part_show_it(tmp_path):
+    p = tmp_path / "led.json"
+    p.write_text(json.dumps({"trades": [_open_trade()], "skipped": [], "day": {}}))
+    for running in (False, True):
+        h = OPV.html(p, inr=lambda x: f"Rs{float(x):,.2f}", now=datetime(2026, 12, 14, 15, 0), running=running)
+        assert "Rs38.00" in h and "bid · 14:52" in h and "stock Rs1,905.00" in h
+        assert "loss if sold now" in h and "option ≈ Rs24.05 (estimate)" in h and "stock Rs1,876.50" in h
+        assert "the exit is still a 15-minute stock close below the stock SL" in h
+    h = OPV.html(p, inr=inr, now=datetime(2026, 12, 15, 9, 0))
+    assert "bid · 14 Dec 14:52" in h

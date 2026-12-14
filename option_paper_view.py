@@ -28,6 +28,34 @@ def _expiry(e) -> str:
         return str(e or "")
 
 
+def live_of(t: dict) -> dict | None:
+    """What an open trade is worth now, from the last option price the minute check saw (t["live"]).
+    sl_est is only an estimate: the option's middle price if the stock fell to its SL now
+    (delta and gamma from Dhan, delta 0.5 if Dhan gave none). The real exit is still the stock rule."""
+    import option_backtest as OB
+    q = t.get("live") or {}
+    bid, ask, lot = q.get("bid") or 0, t.get("entry_ask") or 0, t.get("lot") or 0
+    if not (ask and lot and (bid > 0 or q.get("ltp"))):
+        return None
+    price = bid if bid > 0 else q["ltp"]
+    pnl = round((price - ask) * lot - OB.charges(ask, price, lot))
+    cost = ask * lot
+    out = {"at": q.get("at") or "", "bid": bid, "ask": q.get("ask") or 0, "mid": q.get("mid"), "price": price,
+           "from_ltp": not bid > 0, "pnl": pnl, "pct": round(100 * pnl / cost, 1) if cost else None,
+           "spot": q.get("spot"), "sl_est": None, "sl_pnl": None, "sl_gap": None, "delta_guess": False}
+    mid, spot, sl = q.get("mid") or price, q.get("spot"), t.get("stock_sl")
+    if spot and sl:
+        delta = q.get("delta")
+        if delta is None:
+            delta, out["delta_guess"] = 0.5, True
+        move = sl - spot
+        est = max(0.0, mid + delta * move + 0.5 * (q.get("gamma") or 0) * move * move)
+        out["sl_est"] = round(est, 2)
+        out["sl_pnl"] = round((est - ask) * lot - OB.charges(ask, est, lot))
+        out["sl_gap"] = round(100 * (spot - sl) / spot, 2)
+    return out
+
+
 def view(led: dict, today: str, updated: str | None = None) -> dict:
     """Open trades, today's closed trades and P&L, running totals, exits and skipped signals."""
     trades = [dict(t) for t in led.get("trades") or []]
@@ -38,6 +66,10 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
         t["cost"] = round((t.get("entry_ask") or 0) * (t.get("lot") or 0))
         t["exit_day"] = t.get("exit_date") or t.get("date")
         t["key"] = BP.trade_key(t) if t.get("strike") is not None else ""
+        t["now"] = live_of(t) if t.get("status") == "OPEN" else None
+        if t["now"]:
+            at = t["now"]["at"]
+            t["now"]["when"] = at[11:] if at[:10] == today else _expiry(at) + " " + at[11:]
     s = BP.summary({"trades": trades, "skipped": skipped})
     open_ = [t for t in trades if t.get("status") == "OPEN"]
     closed = [t for t in trades if t.get("status") != "OPEN"]
@@ -61,6 +93,17 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
                       "eod": BP.EOD.strftime("%H:%M"), "max_new": IB.MAX_NEW, "late": BP.LATE_MIN}}
 
 
+
+NOW = """{% macro now_cells(t) %}{% set n = t.now %}
+<td class="r num">{% if n %}{{ n.price|inr }}<span class="sub dim">{{ 'last traded' if n.from_ltp else 'bid' }} · {{ n.when }}{% if n.spot %} · stock {{ n.spot|inr }}{% endif %}</span>{% else %}–<span class="sub dim">shows after the next minute check</span>{% endif %}</td>
+<td class="r num">{% if n %}<span class="{{ 'pos' if n.pnl>=0 else 'neg' }}">{{ n.pnl|inr }}</span><span class="sub {{ 'pos' if n.pnl>=0 else 'neg' }}">{{ '%+.1f'|format(n.pct) if n.pct is not none else '' }}% · {{ 'profit' if n.pnl>=0 else 'loss' }} if sold now</span>{% else %}–{% endif %}</td>
+{% endmacro %}{% macro now_sl(t) %}{% set n = t.now %}<td class="r num"><span class="neg">stock {{ t.stock_sl|inr }}</span>{% if n and n.sl_est is not none %}<span class="sub dim">option ≈ {{ n.sl_est|inr }} (estimate) · ≈ {{ n.sl_pnl|inr }} · stock {{ n.sl_gap }}% away</span>{% endif %}</td>
+{% endmacro %}"""
+
+NOW_NOTE = ("Now = the option's bid when the minute check last ran (every minute, 9:15 to 3:30 on market days), "
+            "P&L after charges if sold at that bid · Option SL ≈ is only an estimate from delta: "
+            "the exit is still a 15-minute stock close below the stock SL")
+
 TAB = """
 <div class="sh"><h2>Option paper · range breakout call</h2><p>Paper only, no orders · v2 breakout on 15-minute candles · nearest-month ATM call bought at the ask · held overnight and sold at the bid when the middle price is +{{ v.rules.target }}% (TARGET), on a 15-minute close below the breakout candle's low (SL), at {{ v.rules.eod }} on the expiry day (EXPIRY) or with your Sell button (MANUAL) · at most {{ v.rules.max_new }} signals a day · skipped if bid-ask gap is over {{ v.rules.spread|round(1) }}%{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
 {% if v.msg %}<div class="notice {{ 'ready' if v.msg_ok else '' }}">{{ v.msg }}</div>{% endif %}
@@ -73,9 +116,9 @@ TAB = """
 </div>
 {% if v.last_candle %}<div class="why mut" style="margin-bottom:8px">Signals checked up to the candle closing {{ v.last_candle }} today.</div>{% endif %}
 
-<section><div class="sh"><h2>Open now<span class="count">{{ v.open|length }}</span></h2><p>P&amp;L shows once the trade closes</p></div>
-{% if v.open %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Bought</th><th class="r">Ask paid</th><th class="r">Cost</th><th class="r">Target middle</th><th class="r">Stock SL</th><th class="r">Gap</th><th></th></tr></thead><tbody>
-{% for t in v.open %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}</div></td><td class="num mut">{{ t.date }} {{ t.time }}<span class="sub dim">signal {{ t.signal_time }}</span></td><td class="r num">{{ t.entry_ask|inr }}<span class="sub dim">bid {{ t.entry_bid|inr }}</span></td><td class="r num">{{ t.cost|inr }}</td><td class="r num pos">{{ t.target_mid|inr }}</td><td class="r num neg">{{ t.stock_sl|inr }}</td><td class="r num">{{ t.spread_pct }}%</td><td>{% if t.key %}<form method="post" action="/paper/opt-sell" style="margin:0" onsubmit="return confirm('Paper-sell {{ t.contract }} now at the bid? No real order is placed.')"><input type="hidden" name="key" value="{{ t.key }}"><button class="btn">Sell</button></form>{% endif %}</td></tr>{% endfor %}
+<section><div class="sh"><h2>Open now<span class="count">{{ v.open|length }}</span></h2><p>{{ note }}</p></div>
+{% if v.open %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Bought</th><th class="r">Ask paid</th><th class="r">Now</th><th class="r">P&amp;L now</th><th class="r">Target middle</th><th class="r">SL</th><th></th></tr></thead><tbody>
+{% for t in v.open %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}</div></td><td class="num mut">{{ t.date }} {{ t.time }}<span class="sub dim">signal {{ t.signal_time }}</span></td><td class="r num">{{ t.entry_ask|inr }}<span class="sub dim">cost {{ t.cost|inr }} · gap {{ t.spread_pct }}%</span></td>{{ now_cells(t) }}<td class="r num pos">{{ t.target_mid|inr }}</td>{{ now_sl(t) }}<td>{% if t.key %}<form method="post" action="/paper/opt-sell" style="margin:0" onsubmit="return confirm('Paper-sell {{ t.contract }} now at the bid? No real order is placed.')"><input type="hidden" name="key" value="{{ t.key }}"><button class="btn">Sell</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No open option paper trade.</div>{% endif %}</section>
 
 <section><div class="sh"><h2>Today · {{ v.today_date }}</h2><p>Closed today and signals not taken today</p></div>
@@ -105,8 +148,8 @@ TAB = """
 RUNNING = """
 {% if v.msg %}<div class="notice {{ 'ready' if v.msg_ok else '' }}">{{ v.msg }}</div>{% endif %}
 <section style="margin-top:0"><div class="sh"><h2>Option paper · running now<span class="count">{{ v.open|length }}</span></h2><p>Range breakout calls, paper only · today {{ v.today|length }} closed, P&amp;L <span class="{{ 'pos' if v.today_pnl>=0 else 'neg' }}">{{ v.today_pnl|inr }}</span> · <a href="#optpaper">full ledger in Option paper</a></p></div>
-{% if v.open %}<div class="tbl"><table><thead><tr><th>Contract</th><th>Bought</th><th class="r">Ask paid</th><th class="r">Cost</th><th class="r">Target middle</th><th class="r">Stock SL</th><th></th></tr></thead><tbody>
-{% for t in v.open %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}</div></td><td class="num mut">{{ t.date }} {{ t.time }}</td><td class="r num">{{ t.entry_ask|inr }}</td><td class="r num">{{ t.cost|inr }}</td><td class="r num pos">{{ t.target_mid|inr }}</td><td class="r num neg">{{ t.stock_sl|inr }}</td><td>{% if t.key %}<form method="post" action="/paper/opt-sell" style="margin:0" onsubmit="return confirm('Paper-sell {{ t.contract }} now at the bid? No real order is placed.')"><input type="hidden" name="key" value="{{ t.key }}"><input type="hidden" name="back" value="paper"><button class="btn">Sell</button></form>{% endif %}</td></tr>{% endfor %}
+{% if v.open %}<div class="why mut" style="margin-bottom:8px">{{ note }}</div><div class="tbl"><table><thead><tr><th>Contract</th><th>Bought</th><th class="r">Ask paid</th><th class="r">Now</th><th class="r">P&amp;L now</th><th class="r">Target middle</th><th class="r">SL</th><th></th></tr></thead><tbody>
+{% for t in v.open %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}</div></td><td class="num mut">{{ t.date }} {{ t.time }}</td><td class="r num">{{ t.entry_ask|inr }}<span class="sub dim">cost {{ t.cost|inr }}</span></td>{{ now_cells(t) }}<td class="r num pos">{{ t.target_mid|inr }}</td>{{ now_sl(t) }}<td>{% if t.key %}<form method="post" action="/paper/opt-sell" style="margin:0" onsubmit="return confirm('Paper-sell {{ t.contract }} now at the bid? No real order is placed.')"><input type="hidden" name="key" value="{{ t.key }}"><input type="hidden" name="back" value="paper"><button class="btn">Sell</button></form>{% endif %}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty">No option paper trade running now.</div>{% endif %}</section>
 """
 
@@ -124,4 +167,4 @@ def html(path: Path = BP.LEDGER, inr=str, now: datetime | None = None, running: 
     v["msg"], v["msg_ok"] = msg, msg_ok
     env = _env.overlay()
     env.filters["inr"] = inr
-    return env.from_string(RUNNING if running else TAB).render(v=v)
+    return env.from_string(NOW + (RUNNING if running else TAB)).render(v=v, note=NOW_NOTE)
