@@ -259,3 +259,62 @@ def test_live_prices_win_over_the_close_when_they_are_newer_or_same_day():
     old = day([("2026-12-10 15:29:05", {"TCS": q(90, 100, 100)})])
     assert SL.build_view(old, CLOSE_STREAKS)["source"] == "close"           # older than the last close
     assert SL.build_view(None, {"as_of": "2026-12-11", "streak": {}})["ready"] is False   # old file without closes
+
+
+# ---------------------------------------------------------------- F&O marks
+SCRIP_CSV = """SEM_EXM_EXCH_ID,SEM_SEGMENT,SEM_INSTRUMENT_NAME,SEM_TRADING_SYMBOL,SEM_LOT_UNITS
+NSE,E,EQUITY,TCS,1
+NSE,E,EQUITY,SAIL,1
+NSE,D,OPTSTK,TCS-Dec2026-3300-CE,175
+NSE,D,OPTSTK,TCS-Dec2026-3300-PE,175
+NSE,D,OPTSTK,TATASTEEL-Dec2026-150-CE,5500
+NSE,D,FUTSTK,INFY-Dec2026-FUT,400
+BSE,D,OPTSTK,HINDALCO-Dec2026-700-CE,1400
+"""
+
+
+def _fresh_lots(monkeypatch):
+    monkeypatch.setattr(SL, "_LOTS", {"key": None, "lots": {}})
+
+
+def test_fno_lots_from_scrip_list_options_only(tmp_path, monkeypatch):
+    _fresh_lots(monkeypatch)
+    f = tmp_path / "scrip.csv"
+    f.write_text(SCRIP_CSV, encoding="utf-8")
+    lots = SL.fno_lots(f, tmp_path / "none.json")
+    assert lots == {"TCS": 175, "TATASTEEL": 5500}        # futures only, BSE and equity rows are not options
+    f.write_text("not,a,scrip\n1,2,3\n", encoding="utf-8")
+    assert SL.fno_lots(f, tmp_path / "none.json") == {}      # a changed file is read again
+
+
+def test_fno_lots_falls_back_to_paper_universe_then_empty(tmp_path, monkeypatch):
+    _fresh_lots(monkeypatch)
+    paper = tmp_path / "breakout_paper.json"
+    paper.write_text('{"universe": {"date": "2026-12-15", "stocks": {"SBIN": ["3045", 750], "BAD": ["1"]}}}',
+                     encoding="utf-8")
+    assert SL.fno_lots(tmp_path / "missing.csv", paper) == {"SBIN": 750}
+    _fresh_lots(monkeypatch)
+    paper.write_text("{half", encoding="utf-8")
+    assert SL.fno_lots(tmp_path / "missing.csv", paper) == {}
+
+
+def test_fno_lots_cached_until_file_changes(tmp_path, monkeypatch):
+    _fresh_lots(monkeypatch)
+    f = tmp_path / "scrip.csv"
+    f.write_text(SCRIP_CSV, encoding="utf-8")
+    first = SL.fno_lots(f, tmp_path / "none.json")
+    import pandas as pd
+    monkeypatch.setattr(pd, "read_csv", lambda *a, **k: (_ for _ in ()).throw(AssertionError("read again")))
+    assert SL.fno_lots(f, tmp_path / "none.json") is first
+
+
+def test_view_rows_carry_fno_lot(monkeypatch):
+    lots = {"TATASTEEL": 5500, "TCS": 175}
+    v = SL.build_view(base_day(), None, SL.ALL, "prev", now=datetime(2026, 12, 14, 10, 17), table=True, lots=lots)
+    by = {r["symbol"]: r for r in v["rows"]}
+    assert by["TATASTEEL"]["lot"] == 5500 and by["TCS"]["lot"] == 175
+    assert by["SAIL"]["lot"] is None and by["INFY"]["lot"] is None
+    assert v["fno_ready"] and v["n_fno"] == 2
+    assert [r["lot"] for r in v["adv"]] == [5500, None]          # tiles get it too (TATASTEEL, HINDALCO)
+    plain = SL.build_view(base_day(), None, SL.ALL, "prev", now=datetime(2026, 12, 14, 10, 17))
+    assert not plain["fno_ready"] and all(r["lot"] is None for r in plain["adv"] + plain["dec"])

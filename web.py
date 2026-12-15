@@ -402,7 +402,8 @@ def api_stocklist():
         top = 0
     return SL.build_view(load_json("stock_list_snaps.json"), load_json("stock_list_streaks.json"),
                          request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top,
-                         frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table")
+                         frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table",
+                         lots=SL.fno_lots())
 
 
 @app.get("/api/chart")
@@ -614,6 +615,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .tfc{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px}.tfc.g{background:#22c55e33;color:#bbf7d0}.tfc.r{background:#f43f5e33;color:#fecdd3}.tfc.n{background:#94a3b833;color:var(--mut)}
 .sltf{flex-basis:100%;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:6px}.sltf span{text-align:center;font-size:11px;font-weight:700;border-radius:6px;padding:3px 0;background:#94a3b822;color:var(--mut)}.sltf span.g{background:#22c55e33;color:#bbf7d0}.sltf span.r{background:#f43f5e33;color:#fecdd3}
 .sltbl{width:100%;border-collapse:collapse;font-size:13px}.sltbl th{cursor:pointer;text-align:left;font-size:12px;color:var(--mut);padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}.sltbl th.on{color:var(--txt,#fff)}
+.fno{display:inline-block;font-size:10px;font-weight:700;line-height:1.4;padding:0 5px;margin-left:4px;border-radius:4px;background:rgba(56,189,248,.16);color:#7dd3fc;vertical-align:1px;white-space:nowrap}
 .sltbl td{padding:6px 8px;border-bottom:1px solid #0a0f1c;white-space:nowrap}.sltbl .r{text-align:right}.slwrap{overflow-x:auto}
 @media(max-width:700px){.slcols{gap:8px}.slrow{padding:6px 8px;font-size:12px}.slspot{grid-template-columns:1fr}}
 @media(max-width:700px){
@@ -1174,16 +1176,17 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
   function rows(list,pos){
     if(!list.length)return '<div class="slnone">None</div>';
-    return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r):'')+'</div>'}).join('');
+    return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+fno(r)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r):'')+'</div>'}).join('');
   }
-  var COLS=[['symbol','Symbol'],['ltp','Close'],['chg','% chg'],['vol','Volume'],['rvol','RVOL'],['streak','1D streak'],['s15','15m streak'],['up','Trend']];
+  function fno(r){return r.lot?' <span class="fno" title="Has stock options (F&amp;O) on NSE · lot size '+r.lot+'">F&amp;O '+r.lot+'</span>':''}
+  var COLS=[['symbol','Symbol'],['lot','F&O lot'],['ltp','Close'],['chg','% chg'],['vol','Volume'],['rvol','RVOL'],['streak','1D streak'],['s15','15m streak'],['up','Trend']];
   function table(list){
     if(!list.length)return '<div class="slnone">None</div>';
     var k=st.sort, d=st.desc?-1:1;
     list=list.slice().sort(function(a,b){var x=a[k],y=b[k];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;
       return (typeof x==='string'?x.localeCompare(y):x-y)*d});
     var h='<div class="slwrap"><table class="sltbl"><thead><tr>'+COLS.map(function(c){return '<th data-k="'+c[0]+'" class="'+(c[0]===k?'on ':'')+(c[0]==='symbol'?'':'r')+'">'+c[1]+(c[0]===k?(st.desc?' ↓':' ↑'):'')+'</th>'}).join('')+'</tr></thead><tbody>';
-    h+=list.map(function(r){return '<tr><td><b>'+esc(r.symbol)+'</b></td><td class="r num">'+(r.ltp!=null?r.ltp.toFixed(2):'–')+'</td><td class="r num '+(r.chg>0?'pos':r.chg<0?'neg':'')+'">'+sg(r.chg)+'</td><td class="r num">'+vol(r.vol)+'</td><td class="r num">'+(r.rvol!=null?r.rvol+'x':'–')+'</td><td class="r">'+(chip(r.streak)||'–')+'</td><td class="r">'+(chip(r.s15,'15-minute')||'–')+'</td><td class="r">'+(tcount(r)||'–')+'</td></tr>'}).join('');
+    h+=list.map(function(r){return '<tr><td><b>'+esc(r.symbol)+'</b></td><td class="r">'+(r.lot?'<span class="fno" title="Has stock options (F&amp;O) on NSE">'+r.lot+'</span>':'<span class="dim">–</span>')+'</td><td class="r num">'+(r.ltp!=null?r.ltp.toFixed(2):'–')+'</td><td class="r num '+(r.chg>0?'pos':r.chg<0?'neg':'')+'">'+sg(r.chg)+'</td><td class="r num">'+vol(r.vol)+'</td><td class="r num">'+(r.rvol!=null?r.rvol+'x':'–')+'</td><td class="r">'+(chip(r.streak)||'–')+'</td><td class="r">'+(chip(r.s15,'15-minute')||'–')+'</td><td class="r">'+(tcount(r)||'–')+'</td></tr>'}).join('');
     return h+'</tbody></table></div>';
   }
   function mover(m,lbl,close){return '<div><span class="mut">'+lbl+'</span><br>'+(m?'<b>'+esc(m.symbol)+'</b> <span class="'+(m.chg>0?'pos':'neg')+' num">'+sg(m.chg)+'</span> <span class="dim">'+esc(m.from)+'–'+esc(m.to)+'</span>':'<span class="dim">'+(close?'Fills in during market hours (9:15–3:30, Mon–Fri)':'Not yet (needs 15 minutes of saved prices)')+'</span>')+'</div>'}
@@ -1206,7 +1209,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
       j.sectors.map(function(s){return '<button type="button" class="chip '+(s.median>0?'ok':s.median<0?'no':'')+'" data-g="'+esc(s.name)+'">'+esc(s.name)+' '+sg(s.median)+' · '+s.adv+'/'+s.dec+'</button>'}).join('')+'</div>'}
     if(st.view==='table'&&j.rows)h+=table(j.rows);
     else h+='<div class="slcols"><div><div class="slhead g">Advances '+j.n_adv+'</div>'+rows(j.adv,true)+'</div><div><div class="slhead r">Declines '+j.n_dec+'</div>'+rows(j.dec,false)+'</div></div>';
-    h+='<p class="dim" style="font-size:12px;margin-top:10px">🚀x5 = 5 candles in a row closed green (close above open), 🔴x5 = red in a row; 1D on daily candles, 15m on 15-minute candles. '+
+    h+='<p class="dim" style="font-size:12px;margin-top:10px">'+(j.fno_ready?'<span class="fno">F&amp;O 750</span> = the stock has stock options on NSE, lot size 750 (from Dhan’s scrip list); no mark = no options. ':'F&amp;O marks appear once a scan has downloaded Dhan’s scrip list. ')+'🚀x5 = 5 candles in a row closed green (close above open), 🔴x5 = red in a row; 1D on daily candles, 15m on 15-minute candles. '+
       (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Daily streaks appear after the next 3:45 PM scan.')+
       ' Trend 4/6 = 4 of 5m, 15m, 1H, 4H, 1D, 1W have the close above the 20 EMA'+(st.view==='table'?'':'; tap a stock to see which')+'. '+
       (j.frames_time?'Trend, 15m streak and volume at '+esc(j.frames_time.slice(11,16))+' · '+esc(j.frames_time.slice(0,10))+', updated every 15 minutes in market hours.':'Trend, 15m streak and volume appear after the first 15-minute update.')+
