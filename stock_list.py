@@ -8,6 +8,7 @@
     and the same on 15-minute candles.
   * Trend panel: up or down on 5m, 15m, 1H, 4H, 1D and 1W, and how many of the six are up (like 4/6).
     Up = the last close is above its 20-candle EMA. Dhan gives no 3-minute candles, so 3m is left out.
+  * F&O: which stocks have stock options on NSE, with the lot size, from Dhan's scrip list.
   * Volume and RVOL: today's volume so far against the average for the same time of day over the last 20 days.
 
     python stock_list.py snap            # save live prices (cron every minute via run_live.sh, 9:15-15:30 Mon-Fri)
@@ -33,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"
 STREAK_FILE = HERE / "reports" / "stock_list_streaks.json"
 FRAME_FILE = HERE / "reports" / "stock_list_frames.json"
+SCRIP_FILE = HERE / "dhan_scrip_master.csv"                 # Dhan's scrip list, downloaded fresh each day by the scans
+PAPER_FILE = HERE / "reports" / "breakout_paper.json"       # option paper ledger: its "universe" has the F&O lots too
 TF_CACHE = HERE / "tf_cache"        # 5-minute candles, not under cache/: the daily scan clears old folders there
 TF_DAYS = 30                        # calendar days of 5-minute candles kept (about 20 trading days)
 TFS = ("5m", "15m", "1H", "4H", "1D", "1W")
@@ -232,6 +235,40 @@ def stock_frames(df5, base, as_of: str | None) -> dict:
             "vol": round(vol) if vol else None, "rvol": rv}
 
 
+_LOTS = {"key": None, "lots": {}}
+
+
+def fno_lots(scrip_file: Path | None = None, paper_file: Path | None = None) -> dict:
+    """{symbol: lot size} of the stocks that have stock options (OPTSTK) on NSE, from Dhan's scrip list on
+    the server (kept fresh by the daily scans). Read once and kept until the file changes. With no scrip list,
+    the lots the option paper trade saved for the day. {} when neither is there."""
+    scrip_file = scrip_file or SCRIP_FILE
+    paper_file = paper_file or PAPER_FILE
+    for f in (scrip_file, paper_file):
+        try:
+            key = (str(f), f.stat().st_mtime, f.stat().st_size)
+        except OSError:
+            continue
+        if _LOTS["key"] == key:
+            return _LOTS["lots"]
+        lots = {}
+        try:
+            if f == scrip_file:
+                import pandas as pd
+                import swing_rules as SR
+                cols = ["SEM_EXM_EXCH_ID", "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL", "SEM_LOT_UNITS"]
+                lots = SR.fno_lots(pd.read_csv(f, usecols=lambda c: c in cols, low_memory=False))
+            else:
+                stocks = (json.loads(f.read_text(encoding="utf-8")).get("universe") or {}).get("stocks") or {}
+                lots = {s: int(v[1]) for s, v in stocks.items() if isinstance(v, list) and len(v) > 1 and v[1]}
+        except Exception:               # a half-written or odd file: try the next source, never break the tab
+            lots = {}
+        if lots:
+            _LOTS.update(key=key, lots=lots)
+            return lots
+    return {}
+
+
 def groups(meta: dict) -> list:
     """Page picker: All, Nifty 100, Outside Nifty 100, then each sector (Nifty 500 industry), A-Z."""
     secs = sorted({v for v in (meta.get("sector") or {}).values() if v})
@@ -276,9 +313,12 @@ def close_snapfile(streakfile: dict | None) -> dict | None:
 
 
 def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL, ref: str = "prev",
-               top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False) -> dict:
+               top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False,
+               lots: dict | None = None) -> dict:
     """Everything the Stock list tab shows, as plain data. table=True also returns every row of the group
-    (flat ones too) for the sortable table."""
+    (flat ones too) for the sortable table. lots: {symbol: F&O lot size}; each row's "lot" is None for a
+    stock without options."""
+    lots = lots or {}
     snapfile = snapfile or {}
     fr = (frames or {}).get("stocks") or {}
     source = "live"
@@ -292,7 +332,8 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
            "top": top, "ready": bool(snaps), "time": snaps[-1]["t"] if snaps else None, "date": snapfile.get("date"),
            "open": market_open(now), "streak_as_of": (streakfile or {}).get("as_of"),
            "adv": [], "dec": [], "flat": 0, "breadth": None, "sectors": [], "up15": None, "down15": None,
-           "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table), "source": source}
+           "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table), "source": source,
+           "fno_ready": bool(lots)}
     if not snaps:
         return out
     last = snaps[-1]["ltp"]
@@ -303,7 +344,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
         f = fr.get(s) or {}
         return {"symbol": s, "ltp": last.get(s), "chg": pct(last.get(s), refs.get(s)), "streak": streaks.get(s),
                 "sector": meta["sector"].get(s, ""), "s15": f.get("s15"), "t": f.get("t"), "up": f.get("up"),
-                "of": f.get("of"), "vol": f.get("vol"), "rvol": f.get("rvol")}
+                "of": f.get("of"), "vol": f.get("vol"), "rvol": f.get("rvol"), "lot": lots.get(s)}
 
     # sector ranking over the whole list (median % change, then share of stocks up)
     by_sec = {}
@@ -325,6 +366,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
     out["flat"] = len(rows) - len(adv) - len(dec)
     out["n_adv"], out["n_dec"] = len(adv), len(dec)
     out["breadth"] = round(len(adv) / (len(adv) + len(dec)) * 100) if adv or dec else None
+    out["n_fno"] = sum(r["lot"] is not None for r in rows)
     out["adv"], out["dec"] = (adv[:top], dec[:top]) if top else (adv, dec)
     if table:
         out["rows"] = rows
