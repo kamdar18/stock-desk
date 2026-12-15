@@ -49,6 +49,7 @@ SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"      # {"ids": {security 
 FRAME_FILE = HERE / "reports" / "stock_list_frames.json"    # its "time" says when the 5-minute candles were read
 TF_CACHE = HERE / "tf_cache"                                # 5-minute candles, kept fresh by stock_list.py frames
 TARGET = 0.20
+TICK = 0.05                 # NSE options trade in steps of Rs 0.05: a price like 69.24 would be rejected by a broker
 MAX_SPREAD = 0.02           # (ask - bid) / middle price
 LATE_MIN = 20               # minutes after the signal candle closed: later than this, it is not entered
 ROLL_DAYS = 7               # nearest expiry this many days away or less: buy the next month's call
@@ -58,6 +59,23 @@ EXIT_KINDS = ("TARGET", "SL", "EOD", "MANUAL", "EXPIRY")   # EXPIRY: trades of t
 IST = timezone(timedelta(hours=5, minutes=30))
 LOCK = HERE / "logs" / "breakout_paper.run.lock"           # the same lock run_breakoutpaper.sh takes
 DEFAULT_RULES = {"bars": 4, "width": 1.5}
+
+
+# ---------------------------------------------------------------- prices (pure)
+def tick_up(x: float) -> float:
+    """The next valid option price at or above x (Rs 0.05 steps): 69.24 -> 69.25, 69.25 -> 69.25, 69.26 -> 69.30."""
+    return round(math.ceil(round(x / TICK, 6)) * TICK, 2)
+
+
+def tick_near(x: float) -> float:
+    """The nearest valid option price (Rs 0.05 steps): 24.07 -> 24.05, 24.08 -> 24.10."""
+    return round(math.floor(round(x / TICK, 6) + 0.5) * TICK, 2)
+
+
+def target_of(t: dict) -> float:
+    """A trade's target middle price on the Rs 0.05 tick, never below +20%. Trades bought before the tick
+    rounding kept a target like 69.24 in the ledger: it is read as 69.25, so they exit the same way as new ones."""
+    return tick_up(t["target_mid"])
 
 
 # ---------------------------------------------------------------- candles (pure)
@@ -324,7 +342,7 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
             t["checked"] = got[-1][0]
         if any(cl < t["stock_sl"] for _, cl in got):
             why = "SL"
-        elif q and q["mid"] and q["mid"] >= t["target_mid"]:
+        elif q and q["mid"] and q["mid"] >= target_of(t):
             why = "TARGET"
         elif now.time() >= EOD:
             why = "EOD"
@@ -385,7 +403,7 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
                     continue
                 t = base | {"sec_id": sid, "expiry": exp, "strike": q["strike"], "lot": lot,
                             "entry_ask": round(q["ask"], 2), "entry_bid": round(q["bid"], 2),
-                            "entry_mid": round(q["mid"], 2), "target_mid": round(q["mid"] * (1 + TARGET), 2),
+                            "entry_mid": round(q["mid"], 2), "target_mid": tick_up(q["mid"] * (1 + TARGET)),
                             "spread_pct": round(100 * sp, 2), "status": "OPEN", "pnl": 0}
                 led["trades"].append(t)
                 say(f"  PAPER BUY {sym} {q['strike']:g} CE x {lot} at ask {t['entry_ask']} "
@@ -504,7 +522,7 @@ def show(led: dict) -> None:
         print(f"    {d['date']}: {d['trades']} trade(s), P&L {d['pnl']:>8,}, running {d['running']:>9,}")
     for t in led["trades"][-10:]:
         out = (f"{t['status']} at {t['exit_time']}, bid {t['exit_bid']}, P&L {t['pnl']:,}" if t["status"] != "OPEN"
-               else f"OPEN, target middle {t['target_mid']}, expiry {t.get('expiry')}")
+               else f"OPEN, target middle {target_of(t)}, expiry {t.get('expiry')}")
         print(f"    {t['date']} {t['time']} {t['symbol']} {t['strike']:g} CE x {t['lot']}: ask {t['entry_ask']} "
               f"(gap {t['spread_pct']}%) -> {out}")
     for x in led["skipped"][-5:]:

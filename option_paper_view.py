@@ -31,7 +31,7 @@ def _expiry(e) -> str:
 def live_of(t: dict) -> dict | None:
     """What an open trade is worth now, from the last option price the minute check saw (t["live"]).
     sl_est is only an estimate: the option's middle price if the stock fell to its SL now
-    (delta and gamma from Dhan, delta 0.5 if Dhan gave none). The real exit is still the stock rule."""
+    (delta and gamma from Dhan, delta 0.5 if Dhan gave none), on the Rs 0.05 tick. The real exit is still the stock rule."""
     import option_backtest as OB
     q = t.get("live") or {}
     bid, ask, lot = q.get("bid") or 0, t.get("entry_ask") or 0, t.get("lot") or 0
@@ -50,7 +50,8 @@ def live_of(t: dict) -> dict | None:
             delta, out["delta_guess"] = 0.5, True
         move = sl - spot
         est = max(0.0, mid + delta * move + 0.5 * (q.get("gamma") or 0) * move * move)
-        out["sl_est"] = round(est, 2)
+        est = BP.tick_near(est)
+        out["sl_est"] = est
         out["sl_pnl"] = round((est - ask) * lot - OB.charges(ask, est, lot))
         out["sl_gap"] = round(100 * (spot - sl) / spot, 2)
     return out
@@ -67,6 +68,8 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
         t["exit_day"] = t.get("exit_date") or t.get("date")
         t["key"] = BP.trade_key(t) if t.get("strike") is not None else ""
         t["now"] = live_of(t) if t.get("status") == "OPEN" else None
+        if t.get("status") == "OPEN" and t.get("target_mid") is not None:
+            t["target_mid"] = BP.target_of(t)            # shown on the Rs 0.05 tick, the price the exit checks
         if t["now"]:
             at = t["now"]["at"]
             t["now"]["when"] = at[11:] if at[:10] == today else _expiry(at) + " " + at[11:]

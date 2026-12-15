@@ -175,7 +175,7 @@ def test_open_trade_shows_price_pnl_and_an_sl_estimate_now():
     assert n["sl_est"] == round(38.3 - 0.5 * 28.5, 2)          # stock 1905 -> 1876.5, delta 0.5
     assert n["sl_gap"] == round(100 * 28.5 / 1905, 2) and not n["delta_guess"]
     g = OPV.live_of(_open_trade(gamma=0.004))["sl_est"]
-    assert g == round(38.3 - 0.5 * 28.5 + 0.5 * 0.004 * 28.5 ** 2, 2)
+    assert g == 25.65                                            # 25.6745 -> nearest Rs 0.05 tick
     assert OPV.live_of(_open_trade(delta=None))["delta_guess"]
     assert OPV.live_of(_open_trade(bid=0, ask=0, mid=None))["from_ltp"]
     t = _open_trade()
@@ -193,3 +193,14 @@ def test_open_now_table_and_running_part_show_it(tmp_path):
         assert "the exit is still a 15-minute stock close below the stock SL" in h
     h = OPV.html(p, inr=inr, now=datetime(2026, 12, 15, 9, 0))
     assert "bid · 14 Dec 14:52" in h
+
+
+def test_open_target_and_sl_estimate_show_on_the_0_05_tick():
+    import option_backtest as OB
+    t = _open_trade(delta=0.47)                                  # 38.3 - 0.47 * 28.5 = 24.905
+    n = OPV.live_of(t)
+    assert n["sl_est"] == 24.9
+    assert n["sl_pnl"] == round((24.9 - 41.35) * 300 - OB.charges(41.35, 24.9, 300))
+    t["target_mid"] = 69.24                                      # an old ledger value
+    v = OPV.view({"trades": [t], "skipped": []}, "2026-12-14")
+    assert v["open"][0]["target_mid"] == 69.25

@@ -83,11 +83,14 @@ def test_entry_at_ask_then_target_at_bid():
     api = Api()
     run(led, api, datetime(2026, 12, 14, 11, 2), frames)
     t = led["trades"][0]
-    assert t["status"] == "OPEN" and t["entry_ask"] == 5.0 and t["target_mid"] == round(4.975 * 1.2, 2)
+    assert t["status"] == "OPEN" and t["entry_ask"] == 5.0 and t["target_mid"] == 6.0   # 4.975 * 1.2 = 5.97 -> 6.00 tick
     assert led["day"]["used"] == 1 and led["day"]["slot"] == 6
     run(led, api, datetime(2026, 12, 14, 11, 3), frames)                  # nothing new: still open, no 2nd buy
     assert len(led["trades"]) == 1 and t["status"] == "OPEN"
-    api.bid, api.ask = 6.0, 6.1                                           # middle 6.05 >= 5.97
+    api.bid, api.ask = 5.95, 6.0                                          # middle 5.975: above 5.97, below 6.00
+    run(led, api, datetime(2026, 12, 14, 11, 10), frames)
+    assert t["status"] == "OPEN"
+    api.bid, api.ask = 6.0, 6.1                                           # middle 6.05 >= 6.00
     run(led, api, datetime(2026, 12, 14, 11, 20), frames)
     assert t["status"] == "TARGET" and t["exit_bid"] == 6.0
     assert t["pnl"] == BP.pnl_of(t) and 900 < t["pnl"] < 1000
@@ -289,3 +292,31 @@ def test_late_close_with_no_price_at_all_stays_open():
     api.bid = api.ask = 0
     run(led, api, datetime(2026, 12, 14, 16, 13), {})
     assert led["trades"][0]["status"] == "OPEN" and "note" not in led["trades"][0]
+
+
+def test_prices_round_to_the_0_05_tick():
+    assert BP.tick_up(69.24) == 69.25 and BP.tick_up(69.25) == 69.25 and BP.tick_up(69.26) == 69.3
+    assert BP.tick_up(5.97) == 6.0 and BP.tick_up(0.01) == 0.05 and BP.tick_up(100.0) == 100.0
+    assert BP.tick_up(57.7 * 1.2) == 69.25                       # 69.24 exactly: float noise does not push it to 69.30
+    assert BP.tick_near(24.07) == 24.05 and BP.tick_near(24.08) == 24.1 and BP.tick_near(25.6745) == 25.65
+    for x in (1.234, 17.03, 69.24, 123.456, 999.99):
+        for v in (BP.tick_up(x), BP.tick_near(x)):
+            assert abs(v * 20 - round(v * 20)) < 1e-9            # a whole number of Rs 0.05 steps
+        assert x <= BP.tick_up(x) < x + 0.05                     # never below +20%, at most Rs 0.05 above
+
+
+def test_old_trade_target_is_read_on_the_tick():
+    """A trade bought before the rounding keeps 69.24 in the ledger: it exits at middle 69.25, not 69.24."""
+    assert BP.target_of({"target_mid": 69.24}) == 69.25
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    frames = {"AAA": df5(prices=breakout_prices(), upto=6)}
+    api = Api()
+    run(led, api, datetime(2026, 12, 14, 11, 2), frames)
+    t = led["trades"][0]
+    t["target_mid"] = 5.97                                                # as an old ledger would have it
+    api.bid, api.ask = 5.95, 6.0                                          # middle 5.975 < 6.00
+    run(led, api, datetime(2026, 12, 14, 11, 10), frames)
+    assert t["status"] == "OPEN"
+    api.bid, api.ask = 5.95, 6.05                                         # middle 6.00
+    run(led, api, datetime(2026, 12, 14, 11, 11), frames)
+    assert t["status"] == "TARGET" and t["exit_bid"] == 5.95
