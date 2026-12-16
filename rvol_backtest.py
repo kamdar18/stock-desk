@@ -204,23 +204,16 @@ def show(rep: dict) -> None:
     print(f"  Full result: {OUT}")
 
 
-def main(fetch: bool = True):
-    import os
-    import dhan_screener as ds
-    import swing_rules as SR
-    os.chdir(HERE)
-    v2 = OB.v2_rules()
-    if v2 is None:
-        sys.exit("Pehla run_breakout2test.sh chalavo: aa test ena chosen niyam vapre che.")
-    ds.init_universe()
-    lots = SR.fno_lots(pd.read_csv(ds.SCRIP_FILE, low_memory=False))
-    syms = list(ds.SECTOR_OF)
+def load_stock(sym):
+    try:
+        return pd.read_pickle(IB.CACHE / f"{sym.replace('&', '_')}.pkl")
+    except Exception:
+        return None
 
-    def load_stock(sym):
-        try:
-            return pd.read_pickle(IB.CACHE / f"{sym.replace('&', '_')}.pkl")
-        except Exception:
-            return None
+
+def load_tab(syms: list, lots: dict, load_stock=load_stock) -> tuple[pd.DataFrame, list]:
+    """Every breakout of the stocks with options (with candle and day RVOL), and every trading day."""
+    import dhan_screener as ds
     parts, dates, moves = [], set(), {}
     try:
         for n, s in enumerate(syms, 1):
@@ -246,8 +239,12 @@ def main(fetch: bool = True):
     tab = pd.concat(parts, ignore_index=True)
     for k in ["symbol", "date"] + [f"why_{m}" for m in B2.MODES]:
         tab[k] = tab[k].astype("category")
-    tab = B2.mark_sector(tab, moves, ds.SECTOR_OF)
-    need = days_needed(tab, v2)
+    return B2.mark_sector(tab, moves, ds.SECTOR_OF), sorted(dates)
+
+
+def fetch_options(need: list, fetch: bool) -> None:
+    """Fetch the option candles of every (stock, day) in need not saved yet (--no-fetch: only say how many)."""
+    import dhan_screener as ds
     OB.CACHE.mkdir(exist_ok=True)
     todo = [(s, d) for s, d in need if any(not OB.cache_file(s, d, o).exists() for o in OB.OFFSETS)]
     if fetch and todo:
@@ -266,7 +263,22 @@ def main(fetch: bool = True):
             sys.exit("Dhan option data nathi aapto: upar ni error mokalo.")
     elif todo:
         print(f"  {len(todo)} stock-divas na option data nathi (--no-fetch): e signal 'no option candles' ma ganashe.")
-    rep = build_report(tab, sorted(dates), v2, load_stock, OB.load_opt, lots)
+
+
+def main(fetch: bool = True):
+    import os
+    import dhan_screener as ds
+    import swing_rules as SR
+    os.chdir(HERE)
+    v2 = OB.v2_rules()
+    if v2 is None:
+        sys.exit("Pehla run_breakout2test.sh chalavo: aa test ena chosen niyam vapre che.")
+    ds.init_universe()
+    lots = SR.fno_lots(pd.read_csv(ds.SCRIP_FILE, low_memory=False))
+    syms = list(ds.SECTOR_OF)
+    tab, dates = load_tab(syms, lots, load_stock)
+    fetch_options(days_needed(tab, v2), fetch)
+    rep = build_report(tab, dates, v2, load_stock, OB.load_opt, lots)
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(rep, default=str, indent=1), encoding="utf-8")
     show(rep)
