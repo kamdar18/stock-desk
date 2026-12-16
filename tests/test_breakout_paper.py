@@ -320,3 +320,67 @@ def test_old_trade_target_is_read_on_the_tick():
     api.bid, api.ask = 5.95, 6.05                                         # middle 6.00
     run(led, api, datetime(2026, 12, 14, 11, 11), frames)
     assert t["status"] == "TARGET" and t["exit_bid"] == 5.95
+
+
+# ---------------------------------------------------------------- day RVOL 2x test ledger
+def df5_hist(prices, mult=1.0, upto=None, days=20):
+    """`days` earlier market days of flat 1,000-a-candle volume, then DAY's candles at `mult` times that volume."""
+    past = pd.bdate_range(end=pd.Timestamp(DAY) - pd.Timedelta(days=1), periods=days)
+    parts = [df5(str(d.date()), [100.0] * 25) for d in past]
+    today = df5(prices=prices, upto=upto)
+    today["Volume"] = today["Volume"] * mult
+    return pd.concat(parts + [today])
+
+
+def late_breakout(k=8):
+    p = [100.0] * 25
+    p[k] = 100.6
+    return p
+
+
+def test_signal_carries_day_rvol():
+    s = BP.stock_signal(df5_hist(breakout_prices(), mult=2.5), DAY, 4, 1.5, 24)
+    assert s["slot"] == 6 and abs(s["day_rvol"] - 2.5) < 1e-6 and abs(s["rvol"] - 2.5) < 1e-6
+    assert BP.stock_signal(df5(prices=breakout_prices()), DAY, 4, 1.5, 24)["day_rvol"] == 0.0   # no history
+
+
+def test_day_rvol_ledger_takes_only_breakouts_at_2x_and_gives_the_slots_to_the_next():
+    def frames(upto):
+        return {"AAA": df5_hist(breakout_prices(), mult=1.0, upto=upto),   # breaks out first, usual volume
+                "BBB": df5_hist(late_breakout(), mult=2.5, upto=upto),
+                "CCC": df5_hist(late_breakout(), mult=3.0, upto=upto)}
+    main, rv = BP.load_ledger(BP.Path("/nonexistent")), BP.load_ledger(BP.Path("/nonexistent"))
+    for now, upto in ((datetime(2026, 12, 14, 11, 2), 6), (datetime(2026, 12, 14, 11, 32), 8)):
+        f = frames(upto)
+        run(main, Api(), now, f)
+        BP.check(Api(), rv, now, say=lambda m: None, df5=f.get, mtime=lambda s: now, data_time=lambda: now,
+                 universe=lambda led, d: {s: ["1", 1000] for s in f}, rules=lambda: {"bars": 4, "width": 1.5},
+                 min_day_rvol=BP.RVOL_MIN)
+    assert [t["symbol"] for t in main["trades"]] == ["AAA", "CCC"] and "day_rvol" not in main["trades"][0]
+    assert [t["symbol"] for t in rv["trades"]] == ["CCC", "BBB"]         # higher candle RVOL first, both fit
+    assert all(t["day_rvol"] >= 2.0 for t in rv["trades"]) and list(rv["day"]["low_rvol"]) == ["AAA"]
+
+
+def test_run_all_checks_both_ledgers_shares_chains_and_survives_an_error(tmp_path):
+    frames = {"BBB": df5_hist(late_breakout(), mult=2.5, upto=8)}
+    now = datetime(2026, 12, 14, 11, 32)
+    kw = dict(df5=frames.get, mtime=lambda s: now, data_time=lambda: now,
+              universe=lambda led, d: {s: ["1", 1000] for s in frames}, rules=lambda: {"bars": 4, "width": 1.5})
+    ledgers = {"main": (tmp_path / "m.json", 0.0), "rvol": (tmp_path / "r.json", 2.0)}
+    api, said, reads = Api(), [], []
+    BP.run_all(api, now, ledgers, say=said.append, **(kw | {"df5": lambda s: reads.append(s) or frames.get(s)}))
+    assert reads == ["BBB"]                                                            # candles read once for both
+    m, r = BP.load_ledger(tmp_path / "m.json"), BP.load_ledger(tmp_path / "r.json")
+    assert len(m["trades"]) == 1 and len(r["trades"]) == 1 and api.calls == 1          # one chain read for both
+    calls = []
+
+    def flaky(led, d):                                    # fails for the first ledger only
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("x")
+        return {s: ["1", 1000] for s in frames}
+    fresh = {"main": (tmp_path / "m2.json", 0.0), "rvol": (tmp_path / "r2.json", 2.0)}
+    said.clear()
+    BP.run_all(Api(), now, fresh, say=said.append, **(kw | {"universe": flaky}))
+    assert any("check error: x" in s and "[rvol]" not in s for s in said)
+    assert len(BP.load_ledger(tmp_path / "r2.json")["trades"]) == 1                    # the test ledger still ran

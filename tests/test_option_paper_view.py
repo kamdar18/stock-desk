@@ -204,3 +204,34 @@ def test_open_target_and_sl_estimate_show_on_the_0_05_tick():
     t["target_mid"] = 69.24                                      # an old ledger value
     v = OPV.view({"trades": [t], "skipped": []}, "2026-12-14")
     assert v["open"][0]["target_mid"] == 69.25
+
+
+def test_day_rvol_test_ledger_has_its_own_heading_and_sell_form(tmp_path):
+    f = tmp_path / "breakout_paper_rvol.json"
+    BP.save_ledger(ledger_with_everything(), f)
+    out = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0), ledger="rvol")
+    assert 'id="optpaper-rvol"' in out and "Day RVOL 2.0x test" in out and "started 2026-12-14" in out
+    assert 'name="ledger" value="rvol"' in out and out.count('action="/paper/opt-sell"') == 1
+    main = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0))
+    assert "optpaper-rvol" not in main and 'name="ledger" value="main"' in main
+    empty = OPV.html(tmp_path / "missing.json", inr=inr, ledger="rvol")
+    assert "started with the next market day" in empty
+
+
+def test_compare_counts_both_ledgers_from_the_test_start(tmp_path):
+    main, rv = ledger_with_everything(), BP.load_ledger(tmp_path / "none.json")
+    assert OPV.compare(main, rv) is None and OPV.compare_html(tmp_path / "a.json", tmp_path / "b.json") == ""
+    rv["day"] = {"date": "2026-12-15", "slot": 8, "used": 0, "seen": []}             # test started on day 2
+    c = OPV.compare(main, rv)
+    ccc = next(t for t in main["trades"] if t["symbol"] == "CCC")
+    assert c["from"] == "2026-12-15" and c["main"]["trades"] == 1 and c["main"]["pnl"] == ccc["pnl"]
+    assert c["rvol"]["trades"] == 0 and c["rvol"]["pnl"] == 0
+    BP.save_ledger(main, tmp_path / "m.json")
+    BP.save_ledger(rv, tmp_path / "r.json")
+    out = OPV.compare_html(tmp_path / "m.json", tmp_path / "r.json", inr=inr)
+    assert "Since 2026-12-15" in out and "current rule: 1 trades" in out and "day RVOL 2.0x test: 0 trades" in out
+
+
+def test_web_shows_the_test_ledger_and_sells_from_the_right_one():
+    src = (BP.HERE / "web.py").read_text(encoding="utf-8")
+    assert "breakout_paper_rvol.json" in src and 'ledger="rvol"' in src and 'request.form.get("ledger") == "rvol"' in src
