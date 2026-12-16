@@ -22,10 +22,18 @@ The rule is the one that passed the option backtest (option_backtest.py, fixed t
 
 The ledger is reports/breakout_paper.json (every trade, every skipped signal and why, and the totals).
 
+Day RVOL 2x paper test (Hardik, 16 Dec 2026, after rvol_backtest.py): a second, separate ledger,
+reports/breakout_paper_rvol.json, runs beside the rule above on the same minute check. Everything is the same
+except one thing: a stock's first breakout of the day is a signal only when its day RVOL (the day's volume from
+9:15 up to the breakout candle, against the same part of the day over the previous 20 days) is 2x or more.
+A breakout below that is not a signal, so the 2 a day go to the next breakouts that pass. The rule above is not
+changed by it, and neither ledger reads the other.
+
     python breakout_paper.py          # one check (cron every minute, 9:15-15:30 Mon-Fri)
     python breakout_paper.py --force  # one check even outside market hours
-    python breakout_paper.py show     # the ledger on screen
+    python breakout_paper.py show     # the ledger on screen (show rvol: the day RVOL 2x ledger)
     python breakout_paper.py sell KEY # paper-sell one open trade now at the bid (KEY from trade_key)
+    python breakout_paper.py sell KEY rvol  # the same in the day RVOL 2x ledger
 """
 from __future__ import annotations
 
@@ -45,6 +53,9 @@ import intraday_backtest as IB
 
 HERE = Path(__file__).resolve().parent
 LEDGER = HERE / "reports" / "breakout_paper.json"
+RVOL_LEDGER = HERE / "reports" / "breakout_paper_rvol.json"   # the day RVOL 2x test, beside the rule above
+RVOL_MIN = 2.0                                                 # its day RVOL level
+LEDGERS = {"main": (LEDGER, 0.0), "rvol": (RVOL_LEDGER, RVOL_MIN)}   # name: (ledger file, day RVOL level)
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"      # {"ids": {security id: symbol}} of the Nifty 500
 FRAME_FILE = HERE / "reports" / "stock_list_frames.json"    # its "time" says when the 5-minute candles were read
 TF_CACHE = HERE / "tf_cache"                                # 5-minute candles, kept fresh by stock_list.py frames
@@ -113,8 +124,9 @@ def candles15(df5: pd.DataFrame | None) -> tuple[list, np.ndarray, np.ndarray, n
     return [str(x.date()) for x in days], *out
 
 
-def first_breakout(o, h, l, c, rvol, bars: int, width: float, upto: int) -> dict | None:
-    """Today's first range breakout among slots up to `upto` (one day's arrays). Same test as breakout_v2."""
+def first_breakout(o, h, l, c, rvol, bars: int, width: float, upto: int, day_rv=None) -> dict | None:
+    """Today's first range breakout among slots up to `upto` (one day's arrays). Same test as breakout_v2.
+    rvol / day_rv: the day's candle RVOL and day RVOL arrays (or None: 0.0)."""
     for k in range(bars, min(upto, B2.LAST_SIGNAL) + 1):
         hs, ls = h[k - bars:k], l[k - bars:k]
         if math.isnan(c[k]) or np.isnan(hs).any() or np.isnan(ls).any():
@@ -126,8 +138,9 @@ def first_breakout(o, h, l, c, rvol, bars: int, width: float, upto: int) -> dict
         if qty < 1 or k >= IB.EXIT_SLOT:
             return None                      # the backtest drops this day's breakout (stop too far)
         rv = rvol[k] if rvol is not None and not math.isnan(rvol[k]) else 0.0
+        dv = day_rv[k] if day_rv is not None and math.isfinite(day_rv[k]) else 0.0
         return {"slot": k, "close": round(float(c[k]), 2), "sl": round(float(l[k]), 2), "range_hi": round(hi, 2),
-                "rvol": round(float(rv), 2)}
+                "rvol": round(float(rv), 2), "day_rvol": round(float(dv), 2)}
     return None
 
 
@@ -137,7 +150,8 @@ def stock_signal(df5, day: str, bars: int, width: float, upto: int) -> dict | No
         return None
     i = days.index(day)
     rv = IB.rel_volume(V)[i] if len(days) > 1 else None
-    return first_breakout(O[i], H[i], L[i], C[i], rv, bars, width, upto)
+    dv = IB.day_rel_volume(V)[i] if len(days) > 1 else None
+    return first_breakout(O[i], H[i], L[i], C[i], rv, bars, width, upto, dv)
 
 
 def closes_after(df5, day: str, after: int, upto: int) -> list:
@@ -306,11 +320,13 @@ def _universe(led: dict, today: str) -> dict:
 
 
 def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data_time=_data_time,
-          universe=_universe, rules=_rules) -> dict:
+          universe=_universe, rules=_rules, min_day_rvol: float = 0.0, chains: dict | None = None) -> dict:
+    """One minute check of one ledger. min_day_rvol > 0: only first breakouts with at least that day RVOL are
+    signals (the day RVOL test ledger). chains: option chains already read this minute, shared between ledgers."""
     today = now.date().isoformat()
     day = led["day"] if led["day"].get("date") == today else {"date": today, "slot": -1, "used": 0, "seen": []}
     led["day"] = day
-    chains = {}
+    chains = {} if chains is None else chains
 
     def chain(sid: str, expiry: str):
         if (sid, expiry) not in chains:
@@ -373,6 +389,9 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
             if s is None:
                 continue
             day["seen"].append(sym)          # only the first breakout of the day counts
+            if min_day_rvol and s["day_rvol"] < min_day_rvol:
+                day.setdefault("low_rvol", {})[sym] = s["day_rvol"]      # not a signal in this ledger
+                continue
             if s["slot"] > day["slot"]:      # (one in a candle already done came in late: not taken)
                 found.setdefault(s["slot"], []).append((sym, sid, lot, s))
         for k in range(day["slot"] + 1, k_ready + 1):
@@ -382,6 +401,8 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
                 day["used"] += 1
                 base = {"symbol": sym, "date": today, "slot": k, "signal_time": slot_end(today, k).strftime("%H:%M"),
                         "stock_close": s["close"], "stock_sl": s["sl"], "time": now.strftime("%H:%M")}
+                if min_day_rvol:
+                    base["day_rvol"] = s["day_rvol"]
                 if now - slot_end(today, k) > timedelta(minutes=LATE_MIN):
                     led["skipped"].append(base | {"why": "late"})
                     continue
@@ -511,9 +532,10 @@ def sell_now(key: str, path: Path = LEDGER, api=None, now: datetime | None = Non
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def show(led: dict) -> None:
+def show(led: dict, name: str = "main") -> None:
     s = summary(led)
-    print("Option breakout paper trading (paper only, no orders).")
+    print("Option breakout paper trading (paper only, no orders)"
+          + (f", day RVOL {RVOL_MIN:g}x test ledger." if name == "rvol" else "."))
     pf = s["profit_factor"] if s["profit_factor"] is not None else "-"
     print(f"  Closed trades: {s['trades']}, win {s['win_rate'] if s['win_rate'] is not None else '-'}%, PF {pf}, "
           f"P&L {s['total_pnl']:,}. Exits: {s['exits']}. Open now: {s['open']}.")
@@ -527,7 +549,7 @@ def show(led: dict) -> None:
               f"(gap {t['spread_pct']}%) -> {out}")
     for x in led["skipped"][-5:]:
         print(f"    skipped {x['date']} {x['symbol']}: {x['why']}" + (f" ({x['spread_pct']}%)" if "spread_pct" in x else ""))
-    print(f"  Ledger: {LEDGER}")
+    print(f"  Ledger: {LEDGERS.get(name, LEDGERS['main'])[0]}")
 
 
 def market_open(now: datetime) -> bool:
@@ -537,10 +559,12 @@ def market_open(now: datetime) -> bool:
 def main(argv: list) -> None:
     os.chdir(HERE)
     if argv[:1] == ["show"]:
-        show(load_ledger())
+        name = argv[1] if len(argv) > 1 and argv[1] in LEDGERS else "main"
+        show(load_ledger(LEDGERS[name][0]), name)
         return
     if argv[:1] == ["sell"] and len(argv) > 1:
-        t = sell_now(argv[1])
+        name = argv[2] if len(argv) > 2 and argv[2] in LEDGERS else "main"
+        t = sell_now(argv[1], LEDGERS[name][0])
         print(f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {t['exit_bid']}, P&L {t['pnl']:,}")
         return
     now = datetime.now()
@@ -549,9 +573,24 @@ def main(argv: list) -> None:
     import telegram_notify as T
     from dhan_api import DhanData
     env = T.read_env_file()                  # read fresh each run: the Dhan token changes
-    led = load_ledger()
-    check(DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", "")), led, now, say=lambda m: print(f"{now:%Y-%m-%d %H:%M}{m}"))
-    save_ledger(led)
+    api = DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", ""))
+    run_all(api, now)
+
+
+def run_all(api, now: datetime, ledgers: dict = LEDGERS, say=print, **kw) -> None:
+    """The minute check of every ledger, the current rule first. One ledger's error never stops the other."""
+    chains, frames = {}, {}
+    read = kw.pop("df5", _df5)
+    kw["df5"] = lambda sym: frames[sym] if sym in frames else frames.setdefault(sym, read(sym))  # read once a minute
+    for name, (path, level) in ledgers.items():
+        tag = "" if name == "main" else f" [{name}]"
+        try:
+            led = load_ledger(path)
+            check(api, led, now, say=lambda m: say(f"{now:%Y-%m-%d %H:%M}{tag}{m}"), min_day_rvol=level,
+                  chains=chains, **kw)
+            save_ledger(led, path)
+        except Exception as e:  # noqa: BLE001
+            say(f"{now:%Y-%m-%d %H:%M}{tag} check error: {str(e)[:200]}")
 
 
 if __name__ == "__main__":

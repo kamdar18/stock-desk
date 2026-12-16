@@ -72,12 +72,7 @@ def label(v: dict) -> str:
     return f"Filter: only breakouts with {m} {v['level']:g}x or more are signals"
 
 
-def day_rvol(V: np.ndarray) -> np.ndarray:
-    """Per day and slot: volume from 9:15 up to that candle / the same part of the day over the previous 20 days.
-    A missing candle adds nothing to the day's total; a missing day is not in V (day_table drops it)."""
-    cum = np.nancumsum(np.nan_to_num(V, nan=0.0), axis=1)
-    cum[np.isnan(V)] = np.nan              # no value for a slot whose candle is missing
-    return IB.rel_volume(cum)
+day_rvol = IB.day_rel_volume         # shared with the paper trade (breakout_paper.py)
 
 
 def add_day_rvol(t: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:

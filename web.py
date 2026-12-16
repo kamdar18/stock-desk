@@ -332,10 +332,19 @@ def option_paper_html(running=False, msg=None):
     try:
         import option_paper_view as OPV
         text, ok = msg or ("", True)
-        return OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr, running=running, msg=text, msg_ok=ok)
+        main = OPV.html(APP_DIR / "reports" / "breakout_paper.json", inr=inr, running=running, msg=text, msg_ok=ok)
     except Exception as ex:  # noqa: BLE001
         from html import escape
         return f'<div class="empty">Option paper ledger could not be read: {escape(str(ex)[:120])}</div>'
+    if running:
+        return main
+    try:                                     # the day RVOL 2x test ledger, below the current rule's
+        rpath = APP_DIR / "reports" / "breakout_paper_rvol.json"
+        cmp = OPV.compare_html(APP_DIR / "reports" / "breakout_paper.json", rpath, inr=inr)
+        return cmp + main + OPV.html(rpath, inr=inr, ledger="rvol")
+    except Exception as ex:  # noqa: BLE001
+        from html import escape
+        return main + f'<div class="empty">Day RVOL test ledger could not be read: {escape(str(ex)[:120])}</div>'
 
 
 # ---------------- live prices (Dhan) ----------------
@@ -1376,9 +1385,10 @@ def paper_opt_sell():
     key = request.form.get("key", "")[:120]
     back = "/#paper" if request.form.get("back") == "paper" else "/#optpaper"
     try:
-        t = BP.sell_now(key, APP_DIR / "reports" / "breakout_paper.json")
+        name = "rvol" if request.form.get("ledger") == "rvol" else "main"
+        t = BP.sell_now(key, APP_DIR / "reports" / ("breakout_paper_rvol.json" if name == "rvol" else "breakout_paper.json"))
         session["opmsg"] = (f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {inr(t['exit_bid'])} · "
-                            f"P&L {inr(t['pnl'])} (paper only, no order)", True)
+                            f"P&L {inr(t['pnl'])} (paper only, no order" + (", day RVOL test)" if name == "rvol" else ")"), True)
     except Exception as ex:  # noqa: BLE001
         session["opmsg"] = (f"Could not paper-sell: {str(ex)[:150]}", False)
     return redirect(back)

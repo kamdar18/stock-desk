@@ -157,6 +157,15 @@ def rel_volume(V: np.ndarray) -> np.ndarray:
         return V / avg
 
 
+def day_rel_volume(V: np.ndarray) -> np.ndarray:
+    """Per day and candle: the day's volume from 9:15 up to and including that candle / the same part of the day
+    on average over the previous 20 days (the day RVOL the Stock list shows). A missing candle adds nothing to
+    the day's total and has no value itself."""
+    cum = np.nancumsum(np.nan_to_num(V, nan=0.0), axis=1)
+    cum[np.isnan(V)] = np.nan
+    return rel_volume(cum)
+
+
 # ---------------------------------------------------------------- one trade, one stock
 def run_trade(o, h, l, c, start: int, entry: float, stop: float, be: bool = True) -> list:
     """Candles from `start` (the entry candle) to EXIT_SLOT. Long-side prices (shorts come in mirrored).
