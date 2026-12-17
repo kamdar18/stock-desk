@@ -384,3 +384,86 @@ def test_run_all_checks_both_ledgers_shares_chains_and_survives_an_error(tmp_pat
     BP.run_all(Api(), now, fresh, say=said.append, **(kw | {"universe": flaky}))
     assert any("check error: x" in s and "[rvol]" not in s for s in said)
     assert len(BP.load_ledger(tmp_path / "r2.json")["trades"]) == 1                    # the test ledger still ran
+
+
+# ---------------------------------------------------------------- sector top 3 test ledger
+def peers(sector, move, n=5):
+    """n stocks of `sector` that open at 100 and sit at 100 * (1 + move) from the 9:30 candle on."""
+    p = [100.0] + [round(100.0 * (1 + move), 4)] * 24
+    return {f"{sector}{i}": df5(prices=p) for i in range(n)}, {f"{sector}{i}": sector for i in range(n)}
+
+
+def sector_world():
+    frames, sec = {}, {}
+    for name, mv in (("UP", 0.01), ("MID", 0.005), ("LOW", 0.002), ("DOWN", -0.01)):
+        f, s = peers(name, mv)
+        frames.update(f)
+        sec.update(s)
+    f, s = peers("FEW", 0.05, n=4)                              # only 4 stocks: no sector move
+    frames.update(f)
+    sec.update(s)
+    frames["AAA"], sec["AAA"] = df5(prices=breakout_prices()), "DOWN"   # breaks out first, weak sector
+    frames["BBB"], sec["BBB"] = df5(prices=late_breakout()), "UP"       # breaks out later, top sector
+    return frames, sec
+
+
+def test_sector_board_moves_from_the_open_and_ranks():
+    frames, sec = sector_world()
+    b = BP.sector_board(DAY, 6, frames.get, sec)
+    assert set(b["move"]) == {"UP", "MID", "LOW", "DOWN"}                # FEW has 4 stocks: left out
+    assert abs(b["move"]["UP"] - 5 * 0.01 / 6) < 1e-9 and abs(b["move"]["DOWN"] - (5 * -0.01 + 0.006) / 6) < 1e-9
+    assert [s for s, r in sorted(b["rank"].items(), key=lambda x: x[1])] == ["UP", "MID", "LOW", "DOWN"]
+    late = {s: (df5(prices=[100.0] * 25, upto=5) if s.startswith("MID") else d) for s, d in frames.items()}
+    assert "MID" not in BP.sector_board(DAY, 6, late.get, sec)["move"]  # candle 6 not in for MID
+    assert BP.sector_board("2026-12-15", 6, frames.get, sec)["move"] == {}
+
+
+def test_sector_ledger_takes_only_top_3_sectors_and_gives_the_slots_to_the_next():
+    frames, sec = sector_world()
+    main, st = BP.load_ledger(BP.Path("/nonexistent")), BP.load_ledger(BP.Path("/nonexistent"))
+    for now, upto in ((datetime(2026, 12, 14, 11, 2), 6), (datetime(2026, 12, 14, 11, 32), 8)):
+        f = {s: (df5(prices=breakout_prices(), upto=upto) if s == "AAA" else
+                 df5(prices=late_breakout(), upto=upto) if s == "BBB" else d) for s, d in frames.items()}
+        kw = dict(say=lambda m: None, df5=f.get, mtime=lambda s: now, data_time=lambda: now,
+                  universe=lambda led, d: {"AAA": ["1", 1000], "BBB": ["2", 1000]},
+                  rules=lambda: {"bars": 4, "width": 1.5})
+        BP.check(Api(), main, now, **kw)
+        BP.check(Api(), st, now, sector_top=BP.SECTOR_TOP, sectors=lambda: sec, **kw)
+    assert [t["symbol"] for t in main["trades"]] == ["AAA", "BBB"] and "sector" not in main["trades"][0]
+    assert [t["symbol"] for t in st["trades"]] == ["BBB"]
+    t = st["trades"][0]
+    assert t["sector"] == "UP" and t["sector_rank"] == 1 and t["sector_move"] > 0.9
+    assert st["day"]["low_sector"]["AAA"] == {"sector": "DOWN", "rank": 4, "time": "11:00"}
+    assert st["day"]["used"] == 1                                         # AAA did not use a slot here
+
+
+def test_sector_ledger_without_a_sector_list_takes_nothing():
+    frames, _ = sector_world()
+    led = BP.load_ledger(BP.Path("/nonexistent"))
+    now = datetime(2026, 12, 14, 11, 2)
+    BP.check(Api(), led, now, say=lambda m: None, df5=frames.get, mtime=lambda s: now, data_time=lambda: now,
+             universe=lambda led, d: {"AAA": ["1", 1000]}, rules=lambda: {"bars": 4, "width": 1.5},
+             sector_top=3, sectors=lambda: {})
+    assert led["trades"] == [] and led["day"]["low_sector"]["AAA"]["rank"] is None
+
+
+def test_run_all_gives_the_sector_ledger_its_check(tmp_path):
+    frames, sec = sector_world()
+    now = datetime(2026, 12, 14, 11, 32)
+    ledgers = {"main": (tmp_path / "m.json", 0.0), "sector": (tmp_path / "s.json", 0.0)}
+    BP.run_all(Api(), now, ledgers, say=lambda m: None, df5=frames.get, mtime=lambda s: now, data_time=lambda: now,
+               universe=lambda led, d: {"AAA": ["1", 1000], "BBB": ["2", 1000]},
+               rules=lambda: {"bars": 4, "width": 1.5}, sectors=lambda: sec)
+    m, s = BP.load_ledger(tmp_path / "m.json"), BP.load_ledger(tmp_path / "s.json")
+    assert [x["symbol"] for x in m["skipped"]] == ["AAA"] and "low_sector" not in m["day"]   # AAA late in main
+    assert [t["symbol"] for t in s["trades"]] == ["BBB"] and list(s["day"]["low_sector"]) == ["AAA"]
+    assert BP.LEDGERS["sector"][0].name == "breakout_paper_sector.json" and BP.SECTOR_TESTS == {"sector": 3}
+
+
+def test_sectors_read_from_the_nifty_500_file(tmp_path, monkeypatch):
+    f = tmp_path / "n.csv"
+    f.write_text("Company Name,Industry,Symbol\nA Ltd, Power ,AAA \nB Ltd,Healthcare,BBB\n", encoding="utf-8")
+    monkeypatch.setattr(BP, "UNIV_FILE", f)
+    assert BP._sectors() == {"AAA": "Power", "BBB": "Healthcare"}
+    monkeypatch.setattr(BP, "UNIV_FILE", tmp_path / "missing.csv")
+    assert BP._sectors() == {}

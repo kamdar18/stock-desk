@@ -94,7 +94,9 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
             "spread": spread[:20], "spread_n": len(spread), "updated": updated, "today_date": today,
             "rules": {"target": round(BP.TARGET * 100), "spread": round(BP.MAX_SPREAD * 100, 1), "kinds": BP.EXIT_KINDS,
                       "eod": BP.EOD.strftime("%H:%M"), "max_new": IB.MAX_NEW, "late": BP.LATE_MIN,
-                      "roll": BP.ROLL_DAYS, "rvol_min": BP.RVOL_MIN}}
+                      "roll": BP.ROLL_DAYS, "rvol_min": BP.RVOL_MIN, "sector_top": BP.SECTOR_TOP},
+            "low_sector": [{"symbol": k, **x} for k, x in (day.get("low_sector") or {}).items()]
+            if day.get("date") == today else []}
 
 
 
@@ -109,7 +111,8 @@ NOW_NOTE = ("Now = the option's bid when the minute check last ran (every minute
             "the exit is still a 15-minute stock close below the stock SL")
 
 TAB = """
-{% if v.ledger == "rvol" %}<div class="sh" id="optpaper-rvol" style="margin-top:28px"><h2>Day RVOL {{ v.rules.rvol_min|round(1) }}x test · beside the current rule</h2><p>Paper only, no orders · the same rule as above, except a stock's first breakout is a signal only when the day's volume from 9:15 up to the breakout candle is {{ v.rules.rvol_min|round(1) }}x or more of the same part of the day over the last 20 days; a breakout below that is not a signal, so the {{ v.rules.max_new }} a day go to the next ones that pass · started {{ v.started or 'with the next market day' }}{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
+{% if v.ledger == "sector" %}<div class="sh" id="optpaper-sector"><h2>Sector top {{ v.rules.sector_top }} test · beside the current rule</h2><p>Paper only, no orders · the same rule as the Option paper tab, except a stock's first breakout is a signal only when, at the close of the breakout candle, its sector is among the {{ v.rules.sector_top }} sectors with the biggest average move from today's 9:15 open (Nifty 500 stocks, 5 or more in the sector); a breakout outside them is not a signal, so the {{ v.rules.max_new }} a day go to the next ones that pass · backtest: unseen 6 months PF 1.92 against 1.62 for the current rule · started {{ v.started or 'with the next market day' }}{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
+{% elif v.ledger == "rvol" %}<div class="sh" id="optpaper-rvol" style="margin-top:28px"><h2>Day RVOL {{ v.rules.rvol_min|round(1) }}x test · beside the current rule</h2><p>Paper only, no orders · the same rule as above, except a stock's first breakout is a signal only when the day's volume from 9:15 up to the breakout candle is {{ v.rules.rvol_min|round(1) }}x or more of the same part of the day over the last 20 days; a breakout below that is not a signal, so the {{ v.rules.max_new }} a day go to the next ones that pass · started {{ v.started or 'with the next market day' }}{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>
 {% else %}<div class="sh"><h2>Option paper · range breakout call</h2><p>Paper only, no orders · v2 breakout on 15-minute candles · nearest-month ATM call bought at the ask (next month's when the nearest expiry is {{ v.rules.roll }} days away or less) · sold the same day at the bid when the middle price is +{{ v.rules.target }}% (TARGET), on a 15-minute close below the breakout candle's low (SL), at {{ v.rules.eod }} (EOD) or with your Sell button (MANUAL) · at most {{ v.rules.max_new }} signals a day · skipped if bid-ask gap is over {{ v.rules.spread|round(1) }}%{% if v.updated %} · ledger updated {{ v.updated }}{% endif %}</p></div>{% endif %}
 {% if v.msg %}<div class="notice {{ 'ready' if v.msg_ok else '' }}">{{ v.msg }}</div>{% endif %}
 {% set s = v.sum %}
@@ -130,6 +133,7 @@ TAB = """
 {% if v.today %}<div class="tbl" style="margin-bottom:10px"><table><thead><tr><th>Contract</th><th>Bought</th><th>Exit</th><th class="r">Ask → bid</th><th class="r">P&amp;L</th></tr></thead><tbody>
 {% for t in v.today %}<tr><td><b>{{ t.contract }}</b><div class="dim" style="font-size:11.5px">{{ t.exp }} expiry · lot {{ t.lot }}</div></td><td class="num mut">{% if t.date != v.today_date %}{{ t.date }} {% endif %}{{ t.time }}</td><td><span class="pill {{ t.status }}">{{ t.status }}</span><span class="sub dim">{% if t.exit_day != t.date %}{{ t.exit_day }} {% endif %}{{ t.exit_time }}</span></td><td class="r num">{{ t.entry_ask|inr }} → {{ t.exit_bid|inr }}</td><td class="r num {{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</td></tr>{% endfor %}
 </tbody></table></div>{% else %}<div class="empty" style="margin-bottom:10px">No option paper trade closed today.</div>{% endif %}
+{% if v.low_sector %}<div class="why mut" style="margin-bottom:6px">Breakouts today outside the top {{ v.rules.sector_top }} sectors (not signals here): {% for x in v.low_sector %}{{ x.symbol }} {{ x.time }} ({{ x.sector or 'no sector' }}{% if x.rank %}, #{{ x.rank }}{% endif %}){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
 {% if v.today_skipped %}<div class="why mut">Not taken today: {% for x in v.today_skipped %}{{ x.symbol }} {{ x.signal_time }} ({{ x.why }}{% if x.spread_pct is defined %} {{ x.spread_pct }}%{% endif %}){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
 </section>
 
@@ -169,13 +173,13 @@ def first_day(led: dict) -> str | None:
     return min(ds) if ds else None
 
 
-def compare(main: dict, rvol: dict) -> dict | None:
-    """Both ledgers' closed trades since the day RVOL test started, so they are judged on the same days."""
+def compare(main: dict, rvol: dict, name: str = "rvol") -> dict | None:
+    """Both ledgers' closed trades since the test ledger (`name`) started, so they are judged on the same days."""
     start = first_day(rvol)
     if not start:
         return None
     out = {"from": start}
-    for name, led in (("main", main), ("rvol", rvol)):
+    for name, led in (("main", main), (name, rvol)):
         closed = [t for t in led.get("trades") or [] if t.get("status") != "OPEN"
                   and (t.get("exit_date") or t.get("date") or "") >= start]
         s = BP.summary({"trades": closed, "skipped": []})
@@ -185,15 +189,16 @@ def compare(main: dict, rvol: dict) -> dict | None:
 
 COMPARE = """{% if c %}<div class="why mut" style="margin:4px 0 12px">Since {{ c.from }} (closed trades, after charges) ·
 current rule: {{ c.main.trades }} trades, P&amp;L <span class="{{ 'pos' if c.main.pnl>=0 else 'neg' }}">{{ c.main.pnl|inr }}</span>, PF {{ c.main.pf if c.main.pf is not none else '–' }} ·
-day RVOL {{ rmin|round(1) }}x test: {{ c.rvol.trades }} trades, P&amp;L <span class="{{ 'pos' if c.rvol.pnl>=0 else 'neg' }}">{{ c.rvol.pnl|inr }}</span>, PF {{ c.rvol.pf if c.rvol.pf is not none else '–' }} ·
-<a href="#optpaper-rvol">test ledger below</a></div>{% endif %}"""
+{% set t = c[name] %}{{ label }}: {{ t.trades }} trades, P&amp;L <span class="{{ 'pos' if t.pnl>=0 else 'neg' }}">{{ t.pnl|inr }}</span>, PF {{ t.pf if t.pf is not none else '–' }}{% if name == "rvol" %} ·
+<a href="#optpaper-rvol">test ledger below</a>{% endif %}</div>{% endif %}"""
 
 
-def compare_html(main_path: Path = BP.LEDGER, rvol_path: Path = BP.RVOL_LEDGER, inr=str) -> str:
-    c = compare(BP.load_ledger(main_path), BP.load_ledger(rvol_path))
+def compare_html(main_path: Path = BP.LEDGER, rvol_path: Path = BP.RVOL_LEDGER, inr=str, name: str = "rvol") -> str:
+    c = compare(BP.load_ledger(main_path), BP.load_ledger(rvol_path), name)
     env = _env.overlay()
     env.filters["inr"] = inr
-    return env.from_string(COMPARE).render(c=c, rmin=BP.RVOL_MIN)
+    label = f"sector top {BP.SECTOR_TOP} test" if name == "sector" else f"day RVOL {round(BP.RVOL_MIN, 1)}x test"
+    return env.from_string(COMPARE).render(c=c, name=name, label=label)
 
 
 def html(path: Path = BP.LEDGER, inr=str, now: datetime | None = None, running: bool = False,

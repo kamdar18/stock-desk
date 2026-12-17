@@ -234,4 +234,21 @@ def test_compare_counts_both_ledgers_from_the_test_start(tmp_path):
 
 def test_web_shows_the_test_ledger_and_sells_from_the_right_one():
     src = (BP.HERE / "web.py").read_text(encoding="utf-8")
-    assert "breakout_paper_rvol.json" in src and 'ledger="rvol"' in src and 'request.form.get("ledger") == "rvol"' in src
+    assert "breakout_paper_rvol.json" in src and 'ledger="rvol"' in src and 'name in ("rvol", "sector")' in src
+    assert "breakout_paper_sector.json" in src and 'ledger="sector"' in src and 'id="tab-optsector"' in src
+
+
+def test_sector_test_ledger_heading_skipped_breakouts_and_compare(tmp_path):
+    led = ledger_with_everything()
+    led["day"] = {"date": "2026-12-15", "slot": 8, "used": 0, "seen": ["ZZZ"],
+                  "low_sector": {"ZZZ": {"sector": "Power", "rank": 7, "time": "10:30"}}}
+    f = tmp_path / "breakout_paper_sector.json"
+    BP.save_ledger(led, f)
+    out = OPV.html(f, inr=inr, now=datetime(2026, 12, 15, 12, 0), ledger="sector")
+    assert 'id="optpaper-sector"' in out and "Sector top 3 test" in out and "optpaper-rvol" not in out
+    assert "ZZZ 10:30 (Power, #7)" in out and 'name="ledger" value="sector"' in out
+    later = OPV.html(f, inr=inr, now=datetime(2026, 12, 16, 12, 0), ledger="sector")
+    assert "ZZZ 10:30" not in later                               # only today's
+    BP.save_ledger(ledger_with_everything(), tmp_path / "m.json")
+    cmp = OPV.compare_html(tmp_path / "m.json", f, inr=inr, name="sector")
+    assert "sector top 3 test:" in cmp and "current rule:" in cmp and "optpaper-rvol" not in cmp
