@@ -29,11 +29,20 @@ except one thing: a stock's first breakout of the day is a signal only when its 
 A breakout below that is not a signal, so the 2 a day go to the next breakouts that pass. The rule above is not
 changed by it, and neither ledger reads the other.
 
+Sector top 3 paper test (Hardik, 17 Dec 2026, after open_backtest.py: unseen 6 months PF 1.62 to 1.92): a third,
+separate ledger, reports/breakout_paper_sector.json, on the same minute check. Everything is the same as the
+current rule except one thing: a stock's first breakout of the day is a signal only when, at the close of the
+breakout candle, the stock's sector is among the 3 sectors with the biggest average move from today's 9:15 open.
+A sector's move is the plain average of its Nifty 500 stocks (sector as in nifty500.csv, 5+ stocks with that
+candle in) of close / the day's 9:15 open - 1. A breakout outside the top 3 is not a signal, so the 2 a day go to
+the next breakouts that pass. The other ledgers are not changed by it, and none reads another.
+
     python breakout_paper.py          # one check (cron every minute, 9:15-15:30 Mon-Fri)
     python breakout_paper.py --force  # one check even outside market hours
     python breakout_paper.py show     # the ledger on screen (show rvol: the day RVOL 2x ledger)
     python breakout_paper.py sell KEY # paper-sell one open trade now at the bid (KEY from trade_key)
     python breakout_paper.py sell KEY rvol  # the same in the day RVOL 2x ledger
+    python breakout_paper.py show sector    # the sector top 3 ledger (sell KEY sector to paper-sell there)
 """
 from __future__ import annotations
 
@@ -55,7 +64,13 @@ HERE = Path(__file__).resolve().parent
 LEDGER = HERE / "reports" / "breakout_paper.json"
 RVOL_LEDGER = HERE / "reports" / "breakout_paper_rvol.json"   # the day RVOL 2x test, beside the rule above
 RVOL_MIN = 2.0                                                 # its day RVOL level
-LEDGERS = {"main": (LEDGER, 0.0), "rvol": (RVOL_LEDGER, RVOL_MIN)}   # name: (ledger file, day RVOL level)
+SECTOR_LEDGER = HERE / "reports" / "breakout_paper_sector.json"   # the sector top 3 test, beside the rule above
+SECTOR_TOP = 3                                                 # its sector must be among the top this many
+SECTOR_MIN = 5                                                 # stocks with the candle in, for a sector's move
+LEDGERS = {"main": (LEDGER, 0.0), "rvol": (RVOL_LEDGER, RVOL_MIN),   # name: (ledger file, day RVOL level)
+           "sector": (SECTOR_LEDGER, 0.0)}
+SECTOR_TESTS = {"sector": SECTOR_TOP}                          # ledger name: top sectors its signals need
+UNIV_FILE = HERE / "nifty500.csv"                              # Symbol -> Industry (the sector), as the backtests
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"      # {"ids": {security id: symbol}} of the Nifty 500
 FRAME_FILE = HERE / "reports" / "stock_list_frames.json"    # its "time" says when the 5-minute candles were read
 TF_CACHE = HERE / "tf_cache"                                # 5-minute candles, kept fresh by stock_list.py frames
@@ -225,6 +240,28 @@ def pnl_of(t: dict) -> int:
     return round((sell - buy) * lot - OB.charges(buy, sell, lot))
 
 
+def sector_board(day: str, k: int, df5, sector_of: dict) -> dict:
+    """Each sector's average move from today's 9:15 open at the close of 15-minute candle k, and its rank
+    (1 = the biggest move). Only sectors with SECTOR_MIN or more stocks that have candle k in. Pure."""
+    moves, start = {}, pd.Timestamp(day)
+    for sym, sec in sector_of.items():
+        d = df5(sym)
+        if d is not None and len(d):
+            d = d[(d.index >= start) & (d.index < start + pd.Timedelta(days=1))]   # today only: faster
+        days, O, H, L, C, V = candles15(d)
+        if day not in days:
+            continue
+        i = days.index(day)
+        o, c = O[i, 0], C[i, k]
+        if math.isnan(o) or math.isnan(c) or o <= 0:
+            continue
+        moves.setdefault(sec, []).append(c / o - 1)
+    move = {sec: float(np.mean(v)) for sec, v in moves.items() if len(v) >= SECTOR_MIN}
+    order = sorted(move, key=lambda sec: -move[sec])
+    return {"move": move, "rank": {sec: i + 1 for i, sec in enumerate(order)},
+            "stocks": sum(len(v) for sec, v in moves.items() if sec in move)}
+
+
 # ---------------------------------------------------------------- ledger
 def load_ledger(path: Path = LEDGER) -> dict:
     try:
@@ -298,6 +335,15 @@ def _rules() -> dict:
     return {"bars": int(v2["bars"]), "width": float(v2["width"])} if v2 else dict(DEFAULT_RULES)
 
 
+def _sectors() -> dict:
+    """{symbol: sector} of the Nifty 500 (nifty500.csv), read once a run; {} if the file cannot be read."""
+    try:
+        df = pd.read_csv(UNIV_FILE)
+        return dict(zip(df["Symbol"].astype(str).str.strip(), df["Industry"].astype(str).str.strip()))
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
 def _universe(led: dict, today: str) -> dict:
     """{symbol: [security id, lot]} of the Nifty 500 stocks that have options, worked out once a day."""
     u = led.get("universe") or {}
@@ -320,9 +366,12 @@ def _universe(led: dict, today: str) -> dict:
 
 
 def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data_time=_data_time,
-          universe=_universe, rules=_rules, min_day_rvol: float = 0.0, chains: dict | None = None) -> dict:
+          universe=_universe, rules=_rules, min_day_rvol: float = 0.0, chains: dict | None = None,
+          sector_top: int = 0, sectors=_sectors) -> dict:
     """One minute check of one ledger. min_day_rvol > 0: only first breakouts with at least that day RVOL are
-    signals (the day RVOL test ledger). chains: option chains already read this minute, shared between ledgers."""
+    signals (the day RVOL test ledger). sector_top > 0: only first breakouts whose sector is among the top that
+    many from today's open at the breakout candle (the sector test ledger). chains: option chains already read
+    this minute, shared between ledgers."""
     today = now.date().isoformat()
     day = led["day"] if led["day"].get("date") == today else {"date": today, "slot": -1, "used": 0, "seen": []}
     led["day"] = day
@@ -380,7 +429,7 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
     k_ready = min(ready_slot(today, data_time(), now), B2.LAST_SIGNAL)
     if k_ready > day["slot"] and now.time() < EOD:
         stocks = universe(led, today)
-        found = {}
+        found, boards, sec_of = {}, {}, None
         for sym, (sid, lot) in stocks.items():
             if sym in day["seen"]:
                 continue
@@ -392,8 +441,21 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
             if min_day_rvol and s["day_rvol"] < min_day_rvol:
                 day.setdefault("low_rvol", {})[sym] = s["day_rvol"]      # not a signal in this ledger
                 continue
-            if s["slot"] > day["slot"]:      # (one in a candle already done came in late: not taken)
-                found.setdefault(s["slot"], []).append((sym, sid, lot, s))
+            if s["slot"] <= day["slot"]:     # (one in a candle already done came in late: not taken)
+                continue
+            if sector_top:
+                if sec_of is None:
+                    sec_of = sectors()
+                if s["slot"] not in boards:
+                    boards[s["slot"]] = sector_board(today, s["slot"], df5, sec_of)
+                b, sec = boards[s["slot"]], sec_of.get(sym)
+                rank = b["rank"].get(sec)
+                if rank is None or rank > sector_top:
+                    day.setdefault("low_sector", {})[sym] = {"sector": sec, "rank": rank,
+                                                             "time": slot_end(today, s["slot"]).strftime("%H:%M")}
+                    continue                 # not a signal in this ledger
+                s = s | {"sector": sec, "sector_rank": rank, "sector_move": round(100 * b["move"][sec], 2)}
+            found.setdefault(s["slot"], []).append((sym, sid, lot, s))
         for k in range(day["slot"] + 1, k_ready + 1):
             for sym, sid, lot, s in sorted(found.get(k, []), key=lambda x: -x[3]["rvol"]):
                 if day["used"] >= IB.MAX_NEW:
@@ -403,6 +465,8 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
                         "stock_close": s["close"], "stock_sl": s["sl"], "time": now.strftime("%H:%M")}
                 if min_day_rvol:
                     base["day_rvol"] = s["day_rvol"]
+                if sector_top:
+                    base.update({k: s[k] for k in ("sector", "sector_rank", "sector_move")})
                 if now - slot_end(today, k) > timedelta(minutes=LATE_MIN):
                     led["skipped"].append(base | {"why": "late"})
                     continue
@@ -535,7 +599,8 @@ def sell_now(key: str, path: Path = LEDGER, api=None, now: datetime | None = Non
 def show(led: dict, name: str = "main") -> None:
     s = summary(led)
     print("Option breakout paper trading (paper only, no orders)"
-          + (f", day RVOL {RVOL_MIN:g}x test ledger." if name == "rvol" else "."))
+          + (f", day RVOL {RVOL_MIN:g}x test ledger." if name == "rvol"
+             else f", sector top {SECTOR_TOP} test ledger." if name == "sector" else "."))
     pf = s["profit_factor"] if s["profit_factor"] is not None else "-"
     print(f"  Closed trades: {s['trades']}, win {s['win_rate'] if s['win_rate'] is not None else '-'}%, PF {pf}, "
           f"P&L {s['total_pnl']:,}. Exits: {s['exits']}. Open now: {s['open']}.")
@@ -587,7 +652,7 @@ def run_all(api, now: datetime, ledgers: dict = LEDGERS, say=print, **kw) -> Non
         try:
             led = load_ledger(path)
             check(api, led, now, say=lambda m: say(f"{now:%Y-%m-%d %H:%M}{tag}{m}"), min_day_rvol=level,
-                  chains=chains, **kw)
+                  chains=chains, sector_top=SECTOR_TESTS.get(name, 0), **kw)
             save_ledger(led, path)
         except Exception as e:  # noqa: BLE001
             say(f"{now:%Y-%m-%d %H:%M}{tag} check error: {str(e)[:200]}")

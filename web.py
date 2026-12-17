@@ -347,6 +347,20 @@ def option_paper_html(running=False, msg=None):
         return main + f'<div class="empty">Day RVOL test ledger could not be read: {escape(str(ex)[:120])}</div>'
 
 
+def option_sector_html(msg=None):
+    """The Sector top 3 paper tab: the sector test ledger, with the current rule beside it since the test began.
+    Read only. A broken or missing ledger never breaks the rest of the page."""
+    try:
+        import option_paper_view as OPV
+        text, ok = msg or ("", True)
+        spath = APP_DIR / "reports" / "breakout_paper_sector.json"
+        cmp = OPV.compare_html(APP_DIR / "reports" / "breakout_paper.json", spath, inr=inr, name="sector")
+        return cmp + OPV.html(spath, inr=inr, ledger="sector", msg=text, msg_ok=ok)
+    except Exception as ex:  # noqa: BLE001
+        from html import escape
+        return f'<div class="empty">Sector top 3 test ledger could not be read: {escape(str(ex)[:120])}</div>'
+
+
 # ---------------- live prices (Dhan) ----------------
 _scrip = {"mtime": 0, "map": {}}
 _pcache = {"t": 0, "key": "", "data": {}}
@@ -661,7 +675,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#optsector" data-t="optsector">Sector top 3 paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -830,6 +844,10 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 
 <div class="tab" id="tab-optpaper">
 {{ opaper|safe }}
+</div>
+
+<div class="tab" id="tab-optsector">
+{{ osector|safe }}
 </div>
 
 <div class="tab" id="tab-replay">
@@ -1339,6 +1357,7 @@ def home():
     why_sym = "".join(ch for ch in request.args.get("why", "").upper() if ch.isalnum() or ch in "&-")[:20]
     brk_today = [e for e in stocks.values() if (e.get("breakout") or {}).get("status") == "PASS"][:20]
     opmsg = session.pop("opmsg", None)
+    osmsg = session.pop("osmsg", None)
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
@@ -1349,7 +1368,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), orunning=option_paper_html(running=True, msg=opmsg))
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), osector=option_sector_html(msg=osmsg), orunning=option_paper_html(running=True, msg=opmsg))
 
 
 @app.post("/rules/use")
@@ -1383,14 +1402,18 @@ def paper_opt_sell():
     """Hardik's Sell button on an option paper trade: closes it in the paper ledger at the live bid. No order."""
     import breakout_paper as BP
     key = request.form.get("key", "")[:120]
-    back = "/#paper" if request.form.get("back") == "paper" else "/#optpaper"
+    name = request.form.get("ledger")
+    name = name if name in ("rvol", "sector") else "main"
+    back = "/#paper" if request.form.get("back") == "paper" else "/#optsector" if name == "sector" else "/#optpaper"
+    msg_key = "osmsg" if name == "sector" else "opmsg"          # shown in the tab the Sell was pressed in
+    files = {"main": "breakout_paper.json", "rvol": "breakout_paper_rvol.json", "sector": "breakout_paper_sector.json"}
+    tag = {"main": ")", "rvol": ", day RVOL test)", "sector": ", sector top 3 test)"}
     try:
-        name = "rvol" if request.form.get("ledger") == "rvol" else "main"
-        t = BP.sell_now(key, APP_DIR / "reports" / ("breakout_paper_rvol.json" if name == "rvol" else "breakout_paper.json"))
-        session["opmsg"] = (f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {inr(t['exit_bid'])} · "
-                            f"P&L {inr(t['pnl'])} (paper only, no order" + (", day RVOL test)" if name == "rvol" else ")"), True)
+        t = BP.sell_now(key, APP_DIR / "reports" / files[name])
+        session[msg_key] = (f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {inr(t['exit_bid'])} · "
+                            f"P&L {inr(t['pnl'])} (paper only, no order" + tag[name], True)
     except Exception as ex:  # noqa: BLE001
-        session["opmsg"] = (f"Could not paper-sell: {str(ex)[:150]}", False)
+        session[msg_key] = (f"Could not paper-sell: {str(ex)[:150]}", False)
     return redirect(back)
 
 
