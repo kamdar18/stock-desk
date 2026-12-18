@@ -201,6 +201,41 @@ def compare_html(main_path: Path = BP.LEDGER, rvol_path: Path = BP.RVOL_LEDGER, 
     return env.from_string(COMPARE).render(c=c, name=name, label=label)
 
 
+SINCE = "2026-12-17"   # Hardik, 18 Dec 2026: the three tests side by side from the day all three ran (RVOL 2x and
+                       # sector top 3 both live from the 17 Dec open). Only this line counts from here; no trade is
+                       # dropped from any ledger, and every other figure on the tabs stays all-time.
+TESTS = (("main", BP.LEDGER, "current rule"), ("rvol", BP.RVOL_LEDGER, f"day RVOL {round(BP.RVOL_MIN, 1)}x test"),
+         ("sector", BP.SECTOR_LEDGER, f"sector top {BP.SECTOR_TOP} test"))
+
+
+def compare_all(ledgers: dict, since: str = SINCE) -> dict:
+    """Each ledger's closed trades with an exit day on or after `since`: trades, P&L after charges, PF, win rate.
+    `ledgers` is {name: ledger}, in the order shown. Open trades are not counted."""
+    rows = []
+    for name, led in ledgers.items():
+        closed = [t for t in led.get("trades") or [] if t.get("status") != "OPEN"
+                  and (t.get("exit_date") or t.get("date") or "") >= since]
+        s = BP.summary({"trades": closed, "skipped": []})
+        rows.append({"name": name, "trades": s["trades"], "win_rate": s["win_rate"], "pf": s["profit_factor"],
+                     "pnl": s["total_pnl"]})
+    return {"from": since, "rows": rows}
+
+
+COMPARE_ALL = """<div class="why mut" id="since-{{ c.from }}" style="margin:4px 0 12px">Since {{ c.from }} (closed trades, after charges) ·
+{% for r in c.rows %}{% if links.get(r.name) %}<a href="{{ links[r.name] }}">{{ labels[r.name] }}</a>{% else %}{{ labels[r.name] }}{% endif %}: {{ r.trades }} trades, P&amp;L <span class="{{ 'pos' if r.pnl>=0 else 'neg' }}">{{ r.pnl|inr }}</span>, PF {{ r.pf if r.pf is not none else '–' }}{{ ' · ' if not loop.last }}{% endfor %}</div>"""
+
+
+def compare_all_html(paths: dict | None = None, inr=str, since: str = SINCE, links: dict | None = None) -> str:
+    """The since-17-Dec line for all three tests. `paths` is {name: ledger file} (default: the three ledgers);
+    `links` is {name: href} for the names that should link to their ledger."""
+    paths = paths or {name: path for name, path, _ in TESTS}
+    labels = {name: label for name, _, label in TESTS}
+    c = compare_all({name: BP.load_ledger(Path(p)) for name, p in paths.items()}, since)
+    env = _env.overlay()
+    env.filters["inr"] = inr
+    return env.from_string(COMPARE_ALL).render(c=c, labels=labels, links=links or {})
+
+
 def html(path: Path = BP.LEDGER, inr=str, now: datetime | None = None, running: bool = False,
          msg: str = "", msg_ok: bool = True, ledger: str = "main") -> str:
     now = now or datetime.now()
