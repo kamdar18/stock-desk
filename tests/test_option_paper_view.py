@@ -252,3 +252,45 @@ def test_sector_test_ledger_heading_skipped_breakouts_and_compare(tmp_path):
     BP.save_ledger(ledger_with_everything(), tmp_path / "m.json")
     cmp = OPV.compare_html(tmp_path / "m.json", f, inr=inr, name="sector")
     assert "sector top 3 test:" in cmp and "current rule:" in cmp and "optpaper-rvol" not in cmp
+
+
+def _closed(sym, day, pnl, exit_day=None, status="TARGET"):
+    return {"symbol": sym, "date": day, "exit_date": exit_day or day, "status": status, "pnl": pnl}
+
+
+def test_since_line_shows_all_three_tests_from_17_dec_and_keeps_old_trades(tmp_path):
+    main = {"trades": [_closed("OLD", "2026-12-15", 5000), _closed("A", "2026-12-17", 3000),
+                       _closed("B", "2026-12-18", -1000, status="SL"),
+                       {"symbol": "OPEN1", "date": "2026-12-18", "status": "OPEN", "pnl": 0}], "skipped": []}
+    rvol = {"trades": [_closed("R0", "2026-12-16", -4000, status="SL"),            # before 17 Dec: not counted
+                       _closed("R1", "2026-12-16", 2000, exit_day="2026-12-17")], "skipped": []}  # closed on the 17th
+    sector = {"trades": [_closed("S1", "2026-12-17", 6000), _closed("S2", "2026-12-18", -3000, status="SL")],
+              "skipped": []}
+    c = OPV.compare_all({"main": main, "rvol": rvol, "sector": sector})
+    assert c["from"] == "2026-12-17" == OPV.SINCE
+    rows = {r["name"]: r for r in c["rows"]}
+    assert [r["name"] for r in c["rows"]] == ["main", "rvol", "sector"]
+    assert rows["main"]["trades"] == 2 and rows["main"]["pnl"] == 2000 and rows["main"]["pf"] == 3.0
+    assert rows["rvol"]["trades"] == 1 and rows["rvol"]["pnl"] == 2000 and rows["rvol"]["pf"] is None
+    assert rows["sector"]["trades"] == 2 and rows["sector"]["pnl"] == 3000 and rows["sector"]["pf"] == 2.0
+    assert len(main["trades"]) == 4 and len(rvol["trades"]) == 2          # nothing dropped from the ledgers
+
+    paths = {}
+    for name, led in (("main", main), ("rvol", rvol), ("sector", sector)):
+        paths[name] = tmp_path / f"{name}.json"
+        BP.save_ledger(led, paths[name])
+    out = OPV.compare_all_html(paths, inr=inr, links={"sector": "#optsector"})
+    assert "Since 2026-12-17 (closed trades, after charges)" in out
+    assert "current rule: 2 trades" in out and "day RVOL 2.0x test: 1 trades" in out
+    assert '<a href="#optsector">sector top 3 test</a>: 2 trades' in out and "PF 2.0" in out and "PF –" in out
+    assert out.index("current rule") < out.index("day RVOL") < out.index("sector top 3")
+    # the all-time figures in the tab itself still count every trade
+    assert BP.summary(BP.load_ledger(paths["main"]))["trades"] == 3
+    assert BP.summary(BP.load_ledger(paths["main"]))["total_pnl"] == 7000
+    empty = OPV.compare_all_html({n: tmp_path / "none.json" for n in ("main", "rvol", "sector")}, inr=inr)
+    assert "current rule: 0 trades" in empty and "sector top 3 test: 0 trades" in empty
+
+
+def test_web_shows_the_since_line_on_both_option_paper_tabs():
+    src = (BP.HERE / "web.py").read_text(encoding="utf-8")
+    assert src.count("cmp = since_line(") == 2 and "compare_all_html" in src

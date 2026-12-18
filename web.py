@@ -326,6 +326,19 @@ def swing_paper():
     return out
 
 
+def since_line(links):
+    """The three tests side by side since 17 Dec (closed trades, after charges), for the top of the Option paper
+    and Sector top 3 tabs. Read only; if a ledger cannot be read, the line is left out and the tab still shows."""
+    try:
+        import option_paper_view as OPV
+        r = APP_DIR / "reports"
+        paths = {"main": r / "breakout_paper.json", "rvol": r / "breakout_paper_rvol.json",
+                 "sector": r / "breakout_paper_sector.json"}
+        return OPV.compare_all_html(paths, inr=inr, links=links)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def option_paper_html(running=False, msg=None):
     """The Option paper tab, or (running=True) its open trades for the top of the Paper trading tab. Read only.
     A broken or missing ledger never breaks the rest of the page."""
@@ -340,7 +353,7 @@ def option_paper_html(running=False, msg=None):
         return main
     try:                                     # the day RVOL 2x test ledger, below the current rule's
         rpath = APP_DIR / "reports" / "breakout_paper_rvol.json"
-        cmp = OPV.compare_html(APP_DIR / "reports" / "breakout_paper.json", rpath, inr=inr)
+        cmp = since_line({"sector": "#optsector"})
         return cmp + main + OPV.html(rpath, inr=inr, ledger="rvol")
     except Exception as ex:  # noqa: BLE001
         from html import escape
@@ -354,7 +367,7 @@ def option_sector_html(msg=None):
         import option_paper_view as OPV
         text, ok = msg or ("", True)
         spath = APP_DIR / "reports" / "breakout_paper_sector.json"
-        cmp = OPV.compare_html(APP_DIR / "reports" / "breakout_paper.json", spath, inr=inr, name="sector")
+        cmp = since_line({"main": "#optpaper", "rvol": "#optpaper"})
         return cmp + OPV.html(spath, inr=inr, ledger="sector", msg=text, msg_ok=ok)
     except Exception as ex:  # noqa: BLE001
         from html import escape
