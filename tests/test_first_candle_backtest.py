@@ -61,7 +61,7 @@ def test_choose_wrong_colour_and_next_when_no_option_data():
 def test_put_time_exit_and_costs():
     stock = row(100, 100.5, 98, 99)
     t = FC.trade(stock, opt([10.0] + [12.0] * 15), "loser", "touch", 100)
-    assert (t["reason"], t["entry"], t["exit"], t["minute_out"]) == ("9:30", 12.0, 12.0, 15)
+    assert (t["reason"], t["entry"], t["exit"], t["minute_out"]) == ("TIME", 12.0, 12.0, 15)
     assert t["pnl"] < 0                                      # flat premium: costs only
 
 
@@ -71,7 +71,7 @@ def test_put_sl_on_touch_takes_option_low_and_on_close_waits():
     t = FC.trade(stock, o, "loser", "touch", 100)
     assert (t["reason"], t["minute_out"], t["exit"]) == ("SL", 5, 8.0)
     t = FC.trade(stock, o, "loser", "close", 100)
-    assert t["reason"] == "9:30"
+    assert t["reason"] == "TIME"
     stock = row(100, 100.5, 98, 99, high={6: 101}, close={6: 100.8})
     assert FC.trade(stock, opt([10.0] * N), "loser", "close", 100)["minute_out"] == 6
 
@@ -151,7 +151,7 @@ def test_target_exit_and_sl_wins_same_minute():
     o[1][6] = 20.0                                         # option high jumps at 9:21
     t = FC.trade(stock, o, "loser", "touch", 100, target=700)
     assert t["reason"] == "TARGET" and t["minute_out"] == 6 and abs(t["pnl"] - 700) <= 1
-    assert FC.trade(stock, o, "loser", "touch", 100)["reason"] == "9:30"   # no target: held
+    assert FC.trade(stock, o, "loser", "touch", 100)["reason"] == "TIME"   # no target: held
     stock = row(100, 100.5, 98, 99, high={6: 101})          # SL touched in the same minute
     assert FC.trade(stock, o, "loser", "touch", 100, target=700)["reason"] == "SL"
     o2 = opt(p)
