@@ -134,4 +134,27 @@ def test_report_two_legs_and_no_trade_counts():
     assert res["gainer_call"]["all"]["trades"] == 1 and res["gainer_call"]["all"]["total_pnl"] < 0
     assert res["both"]["all"]["trades"] == 2
     assert main["no_trade"]["loser"] == {"wrong colour": 1}      # 18 Dec: L has no options, next (flat) is not red
-    assert len(rep["rows"]) == 4
+    assert len(rep["rows"]) == 4 * len(FC.TARGETS)
+
+
+def test_target_price_gives_that_profit_after_costs():
+    tp = FC.target_price(10.0, 425, 1000)
+    buy, sell = 10.0 * 1.01, tp * 0.99
+    pnl = (sell - buy) * 425 - FC.OB.charges(buy, sell, 425)
+    assert abs(pnl - 1000) < 1
+
+
+def test_target_exit_and_sl_wins_same_minute():
+    stock = row(100, 100.5, 98, 99)
+    p = [10.0] * N
+    o = opt(p)
+    o[1][6] = 20.0                                         # option high jumps at 9:21
+    t = FC.trade(stock, o, "loser", "touch", 100, target=700)
+    assert t["reason"] == "TARGET" and t["minute_out"] == 6 and abs(t["pnl"] - 700) <= 1
+    assert FC.trade(stock, o, "loser", "touch", 100)["reason"] == "9:30"   # no target: held
+    stock = row(100, 100.5, 98, 99, high={6: 101})          # SL touched in the same minute
+    assert FC.trade(stock, o, "loser", "touch", 100, target=700)["reason"] == "SL"
+    o2 = opt(p)
+    o2[0][7], o2[1][7] = 25.0, 25.0                         # opens above the target: sold at the open
+    t = FC.trade(row(100, 100.5, 98, 99), o2, "loser", "touch", 100, target=700)
+    assert t["exit"] == 25.0 and t["pnl"] > 700

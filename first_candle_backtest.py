@@ -16,6 +16,10 @@ ATM = the strike nearest the stock's 9:15 candle close. Option candles: Dhan's e
 nearest month, ATM and 2 strikes each side, saved in firstcandle_cache/. Stock candles: Dhan 1-minute (only
 9:15-9:30 kept) and Dhan daily (for the previous close). If the No. 1 stock has no option candles that day (it
 was most likely not in F&O then), the next one in the list is taken, up to 3.
+Profit target (Hardik, 22 Dec): also tested with a fixed profit per trade of Rs 700, Rs 1,000 and Rs 2,000 for
+1 lot after costs: sold as soon as the option's 1-minute high reaches the price that gives that profit (at the
+open if it opens above it). The SL and 9:30 still apply. If the SL and the target fall in the same minute, the SL
+is taken, since 1-minute candles don't show which came first.
 Costs as in the option backtest: 1% of the premium a side for the spread, Rs 20 an order, STT, NSE, SEBI, stamp,
 GST. P&L is 1 lot at today's lot size.
 
@@ -54,6 +58,7 @@ LEGS = {"loser": "PUT", "gainer": "CALL"}
 RANKS = {"open": "ranked at 9:15 (open vs previous close)", "first": "ranked at 9:16 (first candle close vs previous close)"}
 SLS = {"touch": "SL on touch (worst option price that minute)", "close": "SL on 1-minute close"}
 MAIN = ("open", "touch")
+TARGETS = [0, 700, 1000, 2000]              # Rs a trade, 1 lot, after costs; 0 = no target (hold to SL or 9:30)
 NOT_TESTED = ["F&O list on past dates (today's list is used; a stock with no option candles that day is passed over)",
               "the real bid-ask spread at 9:16, which is often wider than the flat 1% a side used here",
               "the lot size on each past date (today's lot size is used)",
@@ -138,8 +143,17 @@ def pick_strike(grid: dict, spot: float) -> float | None:
 
 
 # ---------------------------------------------------------------- one trade
-def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int) -> dict | None:
-    """Buy at the first option open from 9:16 (up to 9:18), sell at SL or 9:30."""
+def target_price(raw: float, lot: int, rs: float) -> float:
+    """The option price whose sale gives `rs` profit on 1 lot bought at `raw`, after spread and charges."""
+    buy = raw * (1 + OB.SPREAD)
+    px = buy + rs / lot
+    for _ in range(4):
+        px = (buy * lot + rs + OB.charges(buy, px * (1 - OB.SPREAD), lot)) / lot / (1 - OB.SPREAD)
+    return px
+
+
+def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int, target: float = 0) -> dict | None:
+    """Buy at the first option open from 9:16 (up to 9:18), sell at SL, at the Rs target (if any) or at 9:30."""
     so, sh, sl, sc = stock
     o, h, l, c = opt
     put = leg == "loser"
@@ -148,6 +162,7 @@ def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int) -> dict | 
     if start is None:
         return None
     raw = float(o[start])
+    tp = target_price(raw, lot, target) if target else math.inf
     px = why = at = None
     pending, gaps = False, 0
 
@@ -168,6 +183,9 @@ def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int) -> dict | 
             break
         if hit(i):
             px, why, at = (l[i] if sl_mode == "touch" else c[i]), "SL", i
+            break
+        if not math.isnan(h[i]) and h[i] >= tp:
+            px, why, at = (max(o[i], tp) if i > start else tp), "TARGET", i
             break
     if px is None:
         if not math.isnan(o[EXIT]):
@@ -195,7 +213,8 @@ def choose(ranked: list, leg: str, mins: dict, day: str, has_opt) -> tuple[str |
     return None, "no option candles"
 
 
-def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, basis: str, sl_mode: str) -> dict:
+def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, basis: str, sl_mode: str,
+             target: float = 0) -> dict:
     trades, nosig = [], {"loser": {}, "gainer": {}}
     for day in days:
         ranked = rank_day(day, mins, prev, basis)
@@ -213,7 +232,7 @@ def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, basis: st
                 continue
             stock = mins[sym][day]
             strike = pick_strike(grids[sym], stock[3][0])
-            t = trade(stock, grids[sym][strike], leg, sl_mode, lots[sym]) if strike is not None else None
+            t = trade(stock, grids[sym][strike], leg, sl_mode, lots[sym], target) if strike is not None else None
             if t is None:
                 nosig[leg]["no 9:16 option candle"] = nosig[leg].get("no 9:16 option candle", 0) + 1
                 continue
@@ -263,10 +282,13 @@ def build_report(days: list, mins: dict, prev: dict, lots: dict, load_opt) -> di
     rows = []
     for basis in RANKS:
         for sl_mode in SLS:
-            sim = simulate(days, mins, prev, lots, load_opt, basis, sl_mode)
-            rows.append({"rank": basis, "sl": sl_mode, "label": f"{RANKS[basis]}, {SLS[sl_mode]}",
-                         "main": (basis, sl_mode) == MAIN, "result": block(sim["trades"], cut),
-                         "no_trade": sim["no_trade"], "trades": sim["trades"]})
+            for target in TARGETS:
+                sim = simulate(days, mins, prev, lots, load_opt, basis, sl_mode, target)
+                tl = f", target Rs {target:,} a trade" if target else ", no target (hold to 9:30)"
+                rows.append({"rank": basis, "sl": sl_mode, "target": target,
+                             "label": f"{RANKS[basis]}, {SLS[sl_mode]}{tl}",
+                             "main": (basis, sl_mode) == MAIN and not target, "result": block(sim["trades"], cut),
+                             "no_trade": sim["no_trade"], "trades": sim["trades"] if not target else []})
     return {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "from": days[0] if days else None,
             "to": days[-1] if days else None, "days": len(days), "last_6_from": cut, "stocks": len(mins),
             "rows": rows, "not_tested": NOT_TESTED, "rules_note": __doc__.split("    python")[0].strip()}
@@ -278,21 +300,22 @@ def _pf(x):
 
 def show(rep: dict) -> None:
     print(f"First-candle test: {rep['from']} to {rep['to']}, {rep['days']} market days, {rep['stocks']} F&O stocks.")
-    print("  1 lot, after costs. Loser = No. 1 top loser, red first 1-min candle -> ATM PUT 9:16 to 9:30.")
-    print("  Gainer = No. 1 top gainer, green first candle -> ATM CALL. SL = first candle high (PUT) / low (CALL).")
+    print("  1 lot, after costs. PUT = No. 1 top loser, red first 1-min candle. CALL = No. 1 top gainer, green.")
+    print("  Buy ATM 9:16. SL first candle high (PUT) / low (CALL). Target = Rs profit a trade, else sold at 9:30.")
+    print("  SL and target in the same minute: SL taken. 6m = last 6 months.")
+    seen = set()
     for r in rep["rows"]:
-        print(f"\n  {'>> ' if r['main'] else ''}{r['label']}")
-        for leg in ("loser_put", "gainer_call", "both"):
+        if (r["rank"], r["sl"]) not in seen:
+            seen.add((r["rank"], r["sl"]))
+            print(f"\n  {'>> ' if (r['rank'], r['sl']) == MAIN else ''}{RANKS[r['rank']]}, {SLS[r['sl']]}")
+            nt = r["no_trade"]
+            print(f"    no trade days: PUT {nt['loser']}, CALL {nt['gainer']}")
+        tgt = f"Rs {r['target']:,}" if r["target"] else "9:30"
+        for leg, name in (("loser_put", "PUT"), ("gainer_call", "CALL"), ("both", "both")):
             a, b = r["result"][leg]["all"], r["result"][leg]["last_6_months"]
-            wd = a["worst_day"] or {}
-            print(f"    {leg:<12} {a['trades']:>4} trades, win {a['win_rate'] or 0:>5}%, PF {_pf(a['profit_factor']):>5}, "
-                  f"P&L {a['total_pnl']:>10,}, worst day {wd.get('pnl', 0):>8,} ({wd.get('date', '-')}), "
-                  f"max DD {a['max_dd']:>8,} | last 6 months: {b['trades']} trades, PF {_pf(b['profit_factor'])}, "
-                  f"P&L {b['total_pnl']:,}")
-        nt = r["no_trade"]
-        print(f"    no trade days: loser {nt['loser']}, gainer {nt['gainer']}")
-        a = r["result"]["both"]["all"]["exits"]
-        print(f"    exits: {a}")
+            wd = (a["worst_day"] or {}).get("pnl", 0)
+            print(f"    {tgt:<8} {name:<4} {a['trades']:>3} tr, win {a['win_rate'] or 0:>4}%, PF {_pf(a['profit_factor']):>4}, "
+                  f"P&L {a['total_pnl']:>9,}, worst day {wd:>7,} | 6m PF {_pf(b['profit_factor'])}, {b['total_pnl']:,}")
     print(f"\n  Not tested: {'; '.join(rep['not_tested'])}.")
     print(f"  Full result: {OUT}")
 
