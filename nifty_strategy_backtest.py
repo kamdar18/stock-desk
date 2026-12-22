@@ -238,7 +238,7 @@ def long_trade(day: dict, step: float, lot: int, side: str, e: int, stop: float 
         if np.isnan(price):
             return None
     sgn = 1 if side == "ce" else -1
-    return {"pnl": cost_pnl(entry, float(price), lot), "how": how, "est": used,
+    return {"pnl": cost_pnl(entry, float(price), lot), "how": how, "est": used, "entry": entry,
             "pts": sgn * (spot[min(out_m, M - 1)] - spot[e - 1]), "side": side}
 
 
