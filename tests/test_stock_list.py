@@ -318,3 +318,22 @@ def test_view_rows_carry_fno_lot(monkeypatch):
     assert [r["lot"] for r in v["adv"]] == [5500, None]          # tiles get it too (TATASTEEL, HINDALCO)
     plain = SL.build_view(base_day(), None, SL.ALL, "prev", now=datetime(2026, 12, 14, 10, 17))
     assert not plain["fno_ready"] and all(r["lot"] is None for r in plain["adv"] + plain["dec"])
+
+
+def test_fno_only_keeps_option_stocks_everywhere():
+    lots = {"TATASTEEL": 5500, "SAIL": 4750}
+    v = SL.build_view(base_day(), None, SL.ALL, "prev", now=datetime(2026, 12, 14, 10, 17), table=True,
+                      lots=lots, fno=True)
+    assert v["fno"]
+    assert sorted(r["symbol"] for r in v["rows"]) == ["SAIL", "TATASTEEL"]
+    assert v["n_adv"] == 1 and v["n_dec"] == 1 and v["flat"] == 0 and v["breadth"] == 50
+    assert v["up15"]["symbol"] == "TATASTEEL" and v["down15"]["symbol"] == "SAIL"
+    assert [s["name"] for s in v["sectors"]] == ["Metals & Mining"]     # IT has no F&O stock here
+    assert v["sectors"][0]["adv"] == 1 and v["sectors"][0]["dec"] == 1
+    it = SL.build_view(base_day(), None, "Information Technology", "prev", lots=lots, fno=True)
+    assert it["n_adv"] == 0 and it["n_dec"] == 0 and it["up15"] is None
+
+
+def test_fno_only_without_a_list_shows_everything():
+    v = SL.build_view(base_day(), None, SL.ALL, "prev", now=datetime(2026, 12, 14, 10, 17), fno=True)
+    assert not v["fno"] and not v["fno_ready"] and v["n_adv"] + v["n_dec"] == 4

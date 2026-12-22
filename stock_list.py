@@ -314,11 +314,13 @@ def close_snapfile(streakfile: dict | None) -> dict | None:
 
 def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL, ref: str = "prev",
                top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False,
-               lots: dict | None = None) -> dict:
+               lots: dict | None = None, fno: bool = False) -> dict:
     """Everything the Stock list tab shows, as plain data. table=True also returns every row of the group
     (flat ones too) for the sortable table. lots: {symbol: F&O lot size}; each row's "lot" is None for a
-    stock without options."""
+    stock without options. fno=True keeps only the stocks with stock options (counts, fastest up/down,
+    sectors and table alike); with no F&O list yet it shows everything and "fno" comes back False."""
     lots = lots or {}
+    fno = bool(fno and lots)
     snapfile = snapfile or {}
     fr = (frames or {}).get("stocks") or {}
     source = "live"
@@ -333,7 +335,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
            "open": market_open(now), "streak_as_of": (streakfile or {}).get("as_of"),
            "adv": [], "dec": [], "flat": 0, "breadth": None, "sectors": [], "up15": None, "down15": None,
            "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table), "source": source,
-           "fno_ready": bool(lots)}
+           "fno_ready": bool(lots), "fno": fno}
     if not snaps:
         return out
     last = snaps[-1]["ltp"]
@@ -349,6 +351,8 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
     # sector ranking over the whole list (median % change, then share of stocks up)
     by_sec = {}
     for s, sec in meta["sector"].items():
+        if fno and s not in lots:
+            continue
         c = pct(last.get(s), refs.get(s))
         if sec and c is not None:
             by_sec.setdefault(sec, []).append(c)
@@ -359,7 +363,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
                      "breadth": round(up / (up + dn) * 100) if up + dn else None})
     out["sectors"] = sorted(secs, key=lambda x: (-x["median"], -(x["breadth"] or 0)))
 
-    rows = [row(s) for s in members(meta, out["group"])]
+    rows = [row(s) for s in members(meta, out["group"]) if not fno or s in lots]
     rows = [r for r in rows if r["chg"] is not None]
     adv = sorted((r for r in rows if r["chg"] > 0), key=lambda r: -r["chg"])
     dec = sorted((r for r in rows if r["chg"] < 0), key=lambda r: r["chg"])
