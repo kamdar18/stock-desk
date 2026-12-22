@@ -69,7 +69,7 @@ def test_report_flags_and_halves():
                  int(datetime(y, m, dd, 10, 0, tzinfo=OC.IST).timestamp()), "offset": "ATM", "strike": 97.0,
                  "open": p[i], "high": p[i], "low": p[i], "close": p[i]} for i in range(N)]
     rep = OF.build_report(days, mins, prev, lots, load)
-    assert len(rep["rows"]) == len(OF.KINDS) * len(OF.TOPS) * len(OF.EXITS) * len(OF.TARGETS)
+    assert len(rep["rows"]) == len(OF.KINDS) * len(OF.TOPS) * len(OF.EXITS) * len(FC.COMBOS)
     r = next(x for x in rep["rows"] if x["kind"] == "A" and x["top"] == 1 and x["exit"] == "9:30" and not x["target"])
     put = r["result"]["PUT"]
     assert put["all"]["trades"] == 24 and put["all"]["total_pnl"] > 0

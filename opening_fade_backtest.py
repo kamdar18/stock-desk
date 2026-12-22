@@ -12,7 +12,9 @@ Each market day, among stocks that have stock options (F&O), ranked at 9:15 (ope
   Buy 1 lot of the nearest-month ATM option (strike nearest the stock at the signal candle's close) at the next
   minute's open. SL: the stock goes past the highest high (PUT) / lowest low (CALL) from 9:15 to the signal candle,
   sold at that minute's worst option price. Exit at 9:30 or, tested separately, 10:00. Also with a profit target
-  of Rs 700, Rs 1,000 or Rs 2,000 a trade (1 lot after costs; SL taken if both fall in the same minute).
+  of Rs 700, Rs 1,000 or Rs 2,000 a trade, and with a fixed rupee SL paired with a target (SL 500 / T 700,
+  SL 700 / T 700, SL 1,000 / T 1,000, SL 700 / T 1,400, SL 1,000 / T 2,000, SL 1,000 alone), as in the first-candle
+  test (1 lot after costs; whichever SL comes first; SL taken if an SL and the target fall in the same minute).
   Tested on the No. 1 loser / gainer only and on the top 3 each (each stock at most 1 trade a day).
 Costs as in the option backtest: 1% spread a side, brokerage, STT, NSE, SEBI, stamp, GST; today's lot size.
 Each version is judged on PF, win %, worst day, and on both halves of the period: a version with PF above 1.3 in
@@ -41,8 +43,7 @@ LAST_SIGNAL = 4                  # the 9:19 candle, which closes at 9:20
 EXITS = {15: "9:30", 45: "10:00"}
 KINDS = {"A": "closes back past the first candle's open", "B": "closes past the first candle's low (PUT) / high (CALL)"}
 TOPS = [1, 3]
-TARGETS = [0, 700, 1000, 2000]
-FLAG_PF = 1.3
+FLAG_PF = FC.FLAG_PF
 LEGS = {"loser": "PUT", "gainer": "CALL"}
 NOT_TESTED = ["F&O list on past dates (today's list; a stock with no option candles that day is left out, not replaced)",
               "the real bid-ask spread in the first minutes (a flat 1% a side is used)",
@@ -67,7 +68,7 @@ def signal(row: tuple, leg: str, kind: str) -> tuple[int, float] | None:
 
 
 def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, kind: str, top: int, exit_at: int,
-             target: float = 0) -> dict:
+             target: float = 0, stop_rs: float = 0) -> dict:
     trades, no_trade = [], {"loser": 0, "gainer": 0}
     for day in days:
         ranked = FC.rank_day(day, mins, prev, "open")
@@ -86,7 +87,8 @@ def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, kind: str
                 strike = FC.pick_strike(grid, float(stock[3][j]), j + 1)
                 if strike is None:
                     continue
-                t = FC.run_option(stock, grid[strike], leg == "loser", level, j + 1, exit_at, "touch", lots[sym], target)
+                t = FC.run_option(stock, grid[strike], leg == "loser", level, j + 1, exit_at, "touch", lots[sym], target,
+                                 stop_rs)
                 if t is None:
                     continue
                 took += 1
@@ -97,9 +99,7 @@ def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, kind: str
     return {"trades": trades, "no_trade": no_trade}
 
 
-def halves(days: list) -> str:
-    a, b = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
-    return str(a + (b - a) / 2)
+halves = FC.halves
 
 
 def judge(trades: list, mid: str) -> dict:
@@ -108,8 +108,7 @@ def judge(trades: list, mid: str) -> dict:
                        ("both", lambda t: True)):
         tr = [t for t in trades if keep(t)]
         one, two = FC.stats([t for t in tr if t["date"] < mid]), FC.stats([t for t in tr if t["date"] >= mid])
-        out[name] = {"all": FC.stats(tr), "first_half": one, "second_half": two,
-                     "flag": all((x["profit_factor"] or 0) > FLAG_PF and x["trades"] >= 20 for x in (one, two))}
+        out[name] = {"all": FC.stats(tr), "first_half": one, "second_half": two, "flag": FC.flagged(one, two)}
     return out
 
 
@@ -125,12 +124,13 @@ def build_report(days: list, mins: dict, prev: dict, lots: dict, load_opt) -> di
     for kind in KINDS:
         for top in TOPS:
             for exit_at, ex in EXITS.items():
-                for target in TARGETS:
-                    sim = simulate(days, mins, prev, lots, cached, kind, top, exit_at, target)
-                    rows.append({"kind": kind, "top": top, "exit": ex, "target": target,
-                                 "label": f"rule {kind}, top {top}, exit {ex}" + (f", target Rs {target:,}" if target else ""),
+                for stop_rs, target in FC.COMBOS:
+                    sim = simulate(days, mins, prev, lots, cached, kind, top, exit_at, target, stop_rs)
+                    plain = not target and not stop_rs
+                    rows.append({"kind": kind, "top": top, "exit": ex, "target": target, "stop_rs": stop_rs,
+                                 "label": f"rule {kind}, top {top}, exit {ex}, {FC.combo_label(stop_rs, target)}",
                                  "result": judge(sim["trades"], mid), "no_trade": sim["no_trade"],
-                                 "trades": sim["trades"] if not target else []})
+                                 "trades": sim["trades"] if plain else []})
     flagged = [f"{r['label']}: {leg}" for r in rows for leg in ("PUT", "CALL", "both") if r["result"][leg]["flag"]]
     return {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "from": days[0] if days else None,
             "to": days[-1] if days else None, "days": len(days), "halves_split": mid, "stocks": len(mins),
@@ -139,29 +139,20 @@ def build_report(days: list, mins: dict, prev: dict, lots: dict, load_opt) -> di
 
 
 def show(rep: dict) -> None:
-    pf = FC._pf
     print(f"Opening-fade test: {rep['from']} to {rep['to']}, {rep['days']} days, {rep['stocks']} F&O stocks. "
           f"Halves split at {rep['halves_split']}.")
     print("  A = closes back past first candle open, B = past first candle low/high. 1 lot after costs.")
-    print("  PUT / CALL: trades, PF (first half / second half). both: trades, win %, PF, P&L, worst day.")
+    print("  cSL = spike high (PUT) / low (CALL). SL700 = also out at Rs 700 loss. T700 = out at Rs 700 profit,")
+    print("  time = held to the exit time. PF (first half / second half). avg = average win / loss.")
+    legs = (("PUT", "PUT"), ("CALL", "CALL"), ("both", "both"))
     for r in rep["rows"]:
-        if not r["target"]:
-            print(f"\n  rule {r['kind']}, top {r['top']}, exit {r['exit']}")
-        res = r["result"]
-        parts = []
-        for leg in ("PUT", "CALL"):
-            x = res[leg]
-            parts.append(f"{leg} {x['all']['trades']} PF {pf(x['all']['profit_factor'])} "
-                         f"({pf(x['first_half']['profit_factor'])}/{pf(x['second_half']['profit_factor'])})"
-                         + (" <<" if x["flag"] else ""))
-        b = res["both"]["all"]
-        wd = (b["worst_day"] or {}).get("pnl", 0)
-        tgt = f"Rs {r['target']:,}" if r["target"] else "no tgt"
-        print(f"    {tgt:<8} {parts[0]} | {parts[1]} | both {b['trades']} win {b['win_rate'] or 0}% "
-              f"PF {pf(b['profit_factor'])} P&L {b['total_pnl']:,} worst {wd:,}" + (" <<" if res["both"]["flag"] else ""))
+        if not r["target"] and not r["stop_rs"]:
+            print(f"\n  rule {r['kind']}, top {r['top']}, exit {r['exit']}  (no trade days: PUT {r['no_trade']['loser']}, "
+                  f"CALL {r['no_trade']['gainer']})")
+        print(FC.row_line(FC.combo_short(r["stop_rs"], r["target"]), r["result"], legs))
     print()
     if rep["flagged"]:
-        print(f"  PF above {FLAG_PF} in both halves (20+ trades each): " + "; ".join(rep["flagged"]))
+        print(f"  PF above {FLAG_PF} in both halves ({FC.FLAG_TRADES}+ trades each): " + "; ".join(rep["flagged"]))
     else:
         print(f"  RESULT: no version has PF above {FLAG_PF} in both halves. Do not use it for real money.")
     print(f"  Not tested: {'; '.join(rep['not_tested'])}.")

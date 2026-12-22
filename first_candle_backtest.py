@@ -20,6 +20,12 @@ Profit target (Hardik, 22 Dec): also tested with a fixed profit per trade of Rs 
 1 lot after costs: sold as soon as the option's 1-minute high reaches the price that gives that profit (at the
 open if it opens above it). The SL and 9:30 still apply. If the SL and the target fall in the same minute, the SL
 is taken, since 1-minute candles don't show which came first.
+Fixed rupee SL (Hardik, 22 Dec): also tested with a stop at a fixed loss of Rs 500, Rs 700 or Rs 1,000 a trade
+(1 lot after costs), sold as soon as the option's 1-minute low reaches that price (at the open if it opens below
+it), paired with targets: SL 500 / target 700, SL 700 / target 700, SL 1,000 / target 1,000, SL 700 / target
+1,400, SL 1,000 / target 2,000, and SL 1,000 with no target. The candle SL still applies too: whichever comes
+first. Each version also shows the average win and loss and the PF in each half of the period; PF above 1.3 in
+both halves (20+ trades each) is marked with <<.
 Costs as in the option backtest: 1% of the premium a side for the spread, Rs 20 an order, STT, NSE, SEBI, stamp,
 GST. P&L is 1 lot at today's lot size.
 
@@ -58,7 +64,10 @@ LEGS = {"loser": "PUT", "gainer": "CALL"}
 RANKS = {"open": "ranked at 9:15 (open vs previous close)", "first": "ranked at 9:16 (first candle close vs previous close)"}
 SLS = {"touch": "SL on touch (worst option price that minute)", "close": "SL on 1-minute close"}
 MAIN = ("open", "touch")
-TARGETS = [0, 700, 1000, 2000]              # Rs a trade, 1 lot, after costs; 0 = no target (hold to SL or 9:30)
+# (rupee SL, rupee target) a trade, 1 lot, after costs; 0 = none (only the candle SL, or hold to the exit time)
+COMBOS = [(0, 0), (0, 700), (0, 1000), (0, 2000), (500, 700), (700, 700), (1000, 1000), (700, 1400), (1000, 2000),
+          (1000, 0)]
+FLAG_PF, FLAG_TRADES = 1.3, 20
 NOT_TESTED = ["F&O list on past dates (today's list is used; a stock with no option candles that day is passed over)",
               "the real bid-ask spread at 9:16, which is often wider than the flat 1% a side used here",
               "the lot size on each past date (today's lot size is used)",
@@ -152,15 +161,25 @@ def target_price(raw: float, lot: int, rs: float) -> float:
     return px
 
 
-def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int, target: float = 0) -> dict | None:
+def stop_price(raw: float, lot: int, rs: float) -> float:
+    """The option price whose sale loses `rs` on 1 lot bought at `raw`, after spread and charges (0 if none)."""
+    buy = raw * (1 + OB.SPREAD)
+    px = buy - rs / lot
+    for _ in range(4):
+        px = (buy * lot - rs + OB.charges(buy, max(px, 0.0) * (1 - OB.SPREAD), lot)) / lot / (1 - OB.SPREAD)
+    return max(px, 0.0)
+
+
+def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int, target: float = 0,
+          stop_rs: float = 0) -> dict | None:
     """Buy at the first option open from 9:16 (up to 9:18), sell at SL, at the Rs target (if any) or at 9:30."""
     put = leg == "loser"
     level = stock[1][0] if put else stock[2][0]
-    return run_option(stock, opt, put, level, ENTRY, EXIT, sl_mode, lot, target)
+    return run_option(stock, opt, put, level, ENTRY, EXIT, sl_mode, lot, target, stop_rs)
 
 
 def run_option(stock: tuple, opt: tuple, put: bool, level: float, frm: int, exit_at: int, sl_mode: str, lot: int,
-               target: float = 0) -> dict | None:
+               target: float = 0, stop_rs: float = 0) -> dict | None:
     """Buy at the first option open from minute `frm` (up to 2 minutes late). Sell when the stock reaches `level`
     (SL: above it for a PUT, below it for a CALL), at the Rs target, or at minute `exit_at` (its open)."""
     so, sh, sl, sc = stock
@@ -170,6 +189,7 @@ def run_option(stock: tuple, opt: tuple, put: bool, level: float, frm: int, exit
         return None
     raw = float(o[start])
     tp = target_price(raw, lot, target) if target else math.inf
+    sp = stop_price(raw, lot, stop_rs) if stop_rs else -math.inf
     px = why = at = None
     pending, gaps = False, 0
 
@@ -190,6 +210,9 @@ def run_option(stock: tuple, opt: tuple, put: bool, level: float, frm: int, exit
             break
         if hit(i):
             px, why, at = (l[i] if sl_mode == "touch" else c[i]), "SL", i
+            break
+        if not math.isnan(l[i]) and l[i] <= sp:
+            px, why, at = (min(o[i], sp) if i > start else sp), "RS_SL", i
             break
         if not math.isnan(h[i]) and h[i] >= tp:
             px, why, at = (max(o[i], tp) if i > start else tp), "TARGET", i
@@ -221,7 +244,7 @@ def choose(ranked: list, leg: str, mins: dict, day: str, has_opt) -> tuple[str |
 
 
 def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, basis: str, sl_mode: str,
-             target: float = 0) -> dict:
+             target: float = 0, stop_rs: float = 0) -> dict:
     trades, nosig = [], {"loser": {}, "gainer": {}}
     for day in days:
         ranked = rank_day(day, mins, prev, basis)
@@ -239,7 +262,7 @@ def simulate(days: list, mins: dict, prev: dict, lots: dict, load_opt, basis: st
                 continue
             stock = mins[sym][day]
             strike = pick_strike(grids[sym], stock[3][0])
-            t = trade(stock, grids[sym][strike], leg, sl_mode, lots[sym], target) if strike is not None else None
+            t = trade(stock, grids[sym][strike], leg, sl_mode, lots[sym], target, stop_rs) if strike is not None else None
             if t is None:
                 nosig[leg]["no 9:16 option candle"] = nosig[leg].get("no 9:16 option candle", 0) + 1
                 continue
@@ -271,59 +294,102 @@ def stats(trades: list) -> dict:
             "profit_factor": round(sum(wins) / -sum(loss), 2) if loss and sum(loss) < 0 else (99.0 if wins else None),
             "avg_pnl": round(sum(t["pnl"] for t in trades) / n) if n else None,
             "worst_trade": min((t["pnl"] for t in trades), default=None),
+            "avg_win": round(sum(wins) / len(wins)) if wins else None,
+            "avg_loss": round(sum(loss) / len(loss)) if loss else None,
             "worst_day": {"date": worst[0], "pnl": round(worst[1])} if worst else None,
             "max_dd": round(dd), "exits": why}
 
 
-def block(trades: list, cut: str) -> dict:
+def block(trades: list, cut: str, mid: str = "") -> dict:
     out = {}
     for name, keep in (("loser_put", lambda t: t["leg"] == "loser"), ("gainer_call", lambda t: t["leg"] == "gainer"),
                        ("both", lambda t: True)):
         tr = [t for t in trades if keep(t)]
-        out[name] = {"all": stats(tr), "last_6_months": stats([t for t in tr if t["date"] >= cut])}
+        one, two = stats([t for t in tr if t["date"] < mid]), stats([t for t in tr if t["date"] >= mid])
+        out[name] = {"all": stats(tr), "last_6_months": stats([t for t in tr if t["date"] >= cut]),
+                     "first_half": one, "second_half": two, "flag": flagged(one, two)}
     return out
+
+
+def flagged(one: dict, two: dict) -> bool:
+    return all((x["profit_factor"] or 0) > FLAG_PF and x["trades"] >= FLAG_TRADES for x in (one, two))
+
+
+def halves(days: list) -> str:
+    a, b = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+    return str(a + (b - a) / 2)
+
+
+def combo_label(stop_rs: float, target: float) -> str:
+    a = f"SL Rs {stop_rs:,}" if stop_rs else "candle SL"
+    return a + (f" / target Rs {target:,}" if target else " / no target")
+
+
+def combo_short(stop_rs: float, target: float) -> str:
+    return (f"SL{stop_rs:g}" if stop_rs else "cSL") + "/" + (f"T{target:g}" if target else "time")
 
 
 def build_report(days: list, mins: dict, prev: dict, lots: dict, load_opt) -> dict:
     cut = str(date.fromisoformat(days[-1]) - timedelta(days=TEST_DAYS)) if days else ""
+    mid = halves(days) if days else ""
     rows = []
     for basis in RANKS:
         for sl_mode in SLS:
-            for target in TARGETS:
-                sim = simulate(days, mins, prev, lots, load_opt, basis, sl_mode, target)
-                tl = f", target Rs {target:,} a trade" if target else ", no target (hold to 9:30)"
-                rows.append({"rank": basis, "sl": sl_mode, "target": target,
-                             "label": f"{RANKS[basis]}, {SLS[sl_mode]}{tl}",
-                             "main": (basis, sl_mode) == MAIN and not target, "result": block(sim["trades"], cut),
-                             "no_trade": sim["no_trade"], "trades": sim["trades"] if not target else []})
+            for stop_rs, target in COMBOS:
+                sim = simulate(days, mins, prev, lots, load_opt, basis, sl_mode, target, stop_rs)
+                plain = not target and not stop_rs
+                rows.append({"rank": basis, "sl": sl_mode, "target": target, "stop_rs": stop_rs,
+                             "label": f"{RANKS[basis]}, {SLS[sl_mode]}, {combo_label(stop_rs, target)}",
+                             "main": (basis, sl_mode) == MAIN and plain, "result": block(sim["trades"], cut, mid),
+                             "no_trade": sim["no_trade"], "trades": sim["trades"] if plain else []})
+    flags = [f"{r['label']}: {leg}" for r in rows for leg in ("loser_put", "gainer_call", "both") if r["result"][leg]["flag"]]
     return {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "from": days[0] if days else None,
-            "to": days[-1] if days else None, "days": len(days), "last_6_from": cut, "stocks": len(mins),
-            "rows": rows, "not_tested": NOT_TESTED, "rules_note": __doc__.split("    python")[0].strip()}
+            "to": days[-1] if days else None, "days": len(days), "last_6_from": cut, "halves_split": mid,
+            "stocks": len(mins), "rows": rows, "flagged": flags, "not_tested": NOT_TESTED,
+            "rules_note": __doc__.split("    python")[0].strip()}
 
 
 def _pf(x):
     return "-" if x is None else f"{x:g}"
 
 
+def row_line(head: str, res: dict, legs: tuple) -> str:
+    """One compact line: PUT and CALL trades, PF (first half / second half), then both together."""
+    parts = []
+    for key, name in legs[:2]:
+        x = res[key]
+        parts.append(f"{name} {x['all']['trades']} PF {_pf(x['all']['profit_factor'])} "
+                     f"({_pf(x['first_half']['profit_factor'])}/{_pf(x['second_half']['profit_factor'])})"
+                     + (" <<" if x["flag"] else ""))
+    key = legs[2][0]
+    b = res[key]["all"]
+    wd = (b["worst_day"] or {}).get("pnl", 0)
+    return (f"    {head:<11} {parts[0]} | {parts[1]} | both {b['trades']} win {b['win_rate'] or 0}% "
+            f"avg +{b['avg_win'] or 0:,}/{b['avg_loss'] or 0:,} PF {_pf(b['profit_factor'])} P&L {b['total_pnl']:,} "
+            f"worst {wd:,}" + (" <<" if res[key]["flag"] else ""))
+
+
 def show(rep: dict) -> None:
     print(f"First-candle test: {rep['from']} to {rep['to']}, {rep['days']} market days, {rep['stocks']} F&O stocks.")
     print("  1 lot, after costs. PUT = No. 1 top loser, red first 1-min candle. CALL = No. 1 top gainer, green.")
-    print("  Buy ATM 9:16. SL first candle high (PUT) / low (CALL). Target = Rs profit a trade, else sold at 9:30.")
-    print("  SL and target in the same minute: SL taken. 6m = last 6 months.")
+    print("  Buy ATM 9:16. cSL = first candle high (PUT) / low (CALL). SL700 = also out at Rs 700 loss. T700 = out at")
+    print(f"  Rs 700 profit, time = held to 9:30. Same minute: SL first. PF (first half / second half), split "
+          f"{rep['halves_split']}. avg = average win / loss.")
+    legs = (("loser_put", "PUT"), ("gainer_call", "CALL"), ("both", "both"))
     seen = set()
     for r in rep["rows"]:
         if (r["rank"], r["sl"]) not in seen:
             seen.add((r["rank"], r["sl"]))
-            print(f"\n  {'>> ' if (r['rank'], r['sl']) == MAIN else ''}{RANKS[r['rank']]}, {SLS[r['sl']]}")
             nt = r["no_trade"]
+            print(f"\n  {'>> ' if (r['rank'], r['sl']) == MAIN else ''}{RANKS[r['rank']]}, {SLS[r['sl']]}")
             print(f"    no trade days: PUT {nt['loser']}, CALL {nt['gainer']}")
-        tgt = f"Rs {r['target']:,}" if r["target"] else "9:30"
-        for leg, name in (("loser_put", "PUT"), ("gainer_call", "CALL"), ("both", "both")):
-            a, b = r["result"][leg]["all"], r["result"][leg]["last_6_months"]
-            wd = (a["worst_day"] or {}).get("pnl", 0)
-            print(f"    {tgt:<8} {name:<4} {a['trades']:>3} tr, win {a['win_rate'] or 0:>4}%, PF {_pf(a['profit_factor']):>4}, "
-                  f"P&L {a['total_pnl']:>9,}, worst day {wd:>7,} | 6m PF {_pf(b['profit_factor'])}, {b['total_pnl']:,}")
-    print(f"\n  Not tested: {'; '.join(rep['not_tested'])}.")
+        print(row_line(combo_short(r["stop_rs"], r["target"]), r["result"], legs))
+    print()
+    if rep["flagged"]:
+        print(f"  PF above {FLAG_PF} in both halves ({FLAG_TRADES}+ trades each): " + "; ".join(rep["flagged"]))
+    else:
+        print(f"  RESULT: no version has PF above {FLAG_PF} in both halves. Do not use it for real money.")
+    print(f"  Not tested: {'; '.join(rep['not_tested'])}.")
     print(f"  Full result: {OUT}")
 
 
