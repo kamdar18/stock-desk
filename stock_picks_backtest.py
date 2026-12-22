@@ -253,6 +253,7 @@ def market_context(moves: dict, sector_of: dict) -> dict:
         warnings.simplefilter("ignore", category=RuntimeWarning)
         known = ~np.isnan(M)
         breadth = (np.nan_to_num(M, nan=0.0) > 0).sum(axis=2) / np.where(known.sum(axis=2) > 0, known.sum(axis=2), np.nan)
+        market = np.nanmedian(M, axis=2)                     # median stock's move from today's open
         secs = sorted({sector_of.get(s) for s in syms} - {None})
         med = np.full((len(days), SLOTS, len(secs)), np.nan)
         for i, sec in enumerate(secs):
@@ -271,7 +272,8 @@ def market_context(moves: dict, sector_of: dict) -> dict:
     np.put_along_axis(bot, order_b, np.broadcast_to(ranks, med.shape), axis=2)
     top[~known] = 99
     bot[~known] = 99
-    return {"di": di, "sec": {s: i for i, s in enumerate(secs)}, "breadth": breadth, "top": top, "bottom": bot}
+    return {"di": di, "sec": {s: i for i, s in enumerate(secs)}, "breadth": breadth, "top": top, "bottom": bot,
+            "market": market}
 
 
 def in_context(c: dict, ctx: dict, sector: str | None) -> bool:
