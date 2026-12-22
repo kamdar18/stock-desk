@@ -439,7 +439,7 @@ def api_stocklist():
     return SL.build_view(load_json("stock_list_snaps.json"), load_json("stock_list_streaks.json"),
                          request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top,
                          frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table",
-                         lots=SL.fno_lots())
+                         lots=SL.fno_lots(), fno=request.args.get("fno") == "1")
 
 
 @app.get("/api/chart")
@@ -748,6 +748,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
  <div class="seg" id="slRef"><button type="button" data-ref="prev">From prev close</button><button type="button" data-ref="open">From today's open</button></div>
  <div class="seg" id="slView"><button type="button" data-v="cols">Up / down</button><button type="button" data-v="table">Table</button></div>
  <label id="slTopL"><input type="checkbox" id="slTop"> Top 5 only</label>
+ <label id="slFnoL"><input type="checkbox" id="slFno"> F&amp;O only</label>
  <span class="mut" id="slTime" style="font-size:12px"></span>
 </div>
 <div id="slBody"><div class="empty">Loading…</div></div>
@@ -1200,8 +1201,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 });
 (function(){
   var tab=document.getElementById('tab-stocks'); if(!tab)return;
-  var st={group:'All',ref:'prev',top:false,view:'cols',sort:'chg',desc:true}, timer=null, body=document.getElementById('slBody'), sel=document.getElementById('slGroup'), openSym={}, last=null;
-  try{var sv=JSON.parse(localStorage.getItem('stocklist')||'{}'); if(sv.group)st.group=sv.group; if(sv.ref)st.ref=sv.ref; st.top=!!sv.top;
+  var st={group:'All',ref:'prev',top:false,fno:false,view:'cols',sort:'chg',desc:true}, timer=null, body=document.getElementById('slBody'), sel=document.getElementById('slGroup'), openSym={}, last=null;
+  try{var sv=JSON.parse(localStorage.getItem('stocklist')||'{}'); if(sv.group)st.group=sv.group; if(sv.ref)st.ref=sv.ref; st.top=!!sv.top; st.fno=!!sv.fno;
     if(sv.view==='table')st.view='table'; if(sv.sort)st.sort=sv.sort; if(sv.desc===false)st.desc=false}catch(e){}
   function keep(){try{localStorage.setItem('stocklist',JSON.stringify(st))}catch(e){}}
   function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -1236,12 +1237,13 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.classList.toggle('on',b.dataset.ref===j.ref)});
     [].forEach.call(document.querySelectorAll('#slView button'),function(b){b.classList.toggle('on',b.dataset.v===st.view)});
     document.getElementById('slTopL').style.display=st.view==='table'?'none':'';
-    document.getElementById('slTop').checked=!!j.top; last=j;
+    document.getElementById('slTop').checked=!!j.top; document.getElementById('slFno').checked=st.fno; last=j;
     if(!j.ready){document.getElementById('slTime').textContent='';
       body.innerHTML='<div class="empty">No prices yet. Live prices are saved every minute in market hours (9:15–3:30, Mon–Fri), and the last close appears after the 3:45 PM scan.</div>';return}
     var cl=j.source==='close';
     document.getElementById('slTime').textContent=cl?'Last close · '+j.date+' · market closed':'Prices at '+j.time.slice(11,16)+(j.date?' · '+j.date:'')+(j.open?'':' · market closed');
-    var h='<div style="font-size:13px"><span class="pos"><b>'+j.n_adv+'</b> up</span> · <span class="neg"><b>'+j.n_dec+'</b> down</span>'+(j.flat?' · <span class="mut">'+j.flat+' flat</span>':'')+(j.breadth!=null?' · <b>'+j.breadth+'%</b> of '+esc(j.group)+' up':'')+'</div>';
+    var h='<div style="font-size:13px"><span class="pos"><b>'+j.n_adv+'</b> up</span> · <span class="neg"><b>'+j.n_dec+'</b> down</span>'+(j.flat?' · <span class="mut">'+j.flat+' flat</span>':'')+(j.breadth!=null?' · <b>'+j.breadth+'%</b> of '+esc(j.group)+(j.fno?' F&amp;O':'')+' up':'')+'</div>';
+    if(st.fno&&!j.fno)h+='<div class="why mut" style="margin:0 0 8px">F&amp;O only: the F&amp;O list is not on the server yet (it comes with the daily scan), so every stock is shown.</div>';
     h+='<div class="slbreadth"><i style="width:'+(j.breadth||0)+'%"></i></div>';
     if(cl)h+='<div class="why mut" style="margin:0 0 8px">Market closed: showing the close of '+esc(j.date)+'. Live prices start again at 9:15 on the next market day.</div>';
     h+='<div class="slspot">'+mover(j.up15,'Fastest up (15 min)',cl)+mover(j.down15,'Fastest down (15 min)',cl)+'</div>';
@@ -1262,7 +1264,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
   function load(){
     if(!tab.classList.contains('on')||document.hidden){later(60000);return}
-    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top&&st.view!=='table'?5:0)+'&view='+st.view,{credentials:'same-origin'}).then(function(r){
+    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top&&st.view!=='table'?5:0)+'&fno='+(st.fno?1:0)+'&view='+st.view,{credentials:'same-origin'}).then(function(r){
       if(r.status===401)throw 'auth';return r.json()}).then(function(j){paint(j);later(j.open?60000:300000)}).catch(function(e){
       if(e==='auth'){body.innerHTML='<div class="empty">Signed out. Reload the page.</div>';return}
       body.innerHTML='<div class="empty">Could not load the stock list. Trying again.</div>';later(30000)});
@@ -1271,6 +1273,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.onclick=function(){st.ref=b.dataset.ref;keep();load()}});
   [].forEach.call(document.querySelectorAll('#slView button'),function(b){b.onclick=function(){st.view=b.dataset.v;keep();load()}});
   document.getElementById('slTop').onchange=function(){st.top=this.checked;keep();load()};
+  document.getElementById('slFno').onchange=function(){st.fno=this.checked;keep();load()};
   window.addEventListener('hashchange',function(){if(location.hash==='#stocks')load()});
   document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});
   setTimeout(load,50);
