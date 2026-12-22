@@ -134,7 +134,7 @@ def test_report_two_legs_and_no_trade_counts():
     assert res["gainer_call"]["all"]["trades"] == 1 and res["gainer_call"]["all"]["total_pnl"] < 0
     assert res["both"]["all"]["trades"] == 2
     assert main["no_trade"]["loser"] == {"wrong colour": 1}      # 18 Dec: L has no options, next (flat) is not red
-    assert len(rep["rows"]) == 4 * len(FC.TARGETS)
+    assert len(rep["rows"]) == 4 * len(FC.COMBOS)
 
 
 def test_target_price_gives_that_profit_after_costs():
@@ -158,3 +158,36 @@ def test_target_exit_and_sl_wins_same_minute():
     o2[0][7], o2[1][7] = 25.0, 25.0                         # opens above the target: sold at the open
     t = FC.trade(row(100, 100.5, 98, 99), o2, "loser", "touch", 100, target=700)
     assert t["exit"] == 25.0 and t["pnl"] > 700
+
+
+def test_stop_price_loses_that_much_after_costs():
+    sp = FC.stop_price(30.0, 425, 500)
+    buy, sell = 30.0 * 1.01, sp * 0.99
+    pnl = (sell - buy) * 425 - FC.OB.charges(buy, sell, 425)
+    assert abs(pnl + 500) < 1
+    assert FC.stop_price(1.0, 10, 5000) == 0.0             # loss bigger than the whole premium: never hit
+
+
+def test_rupee_sl_first_then_target_and_candle_sl_still_on():
+    stock = row(100, 100.5, 98, 99)
+    p = [10.0] * N
+    o = opt(p, low={4: 6.0})
+    o[1][8] = 20.0                                         # target reached later at 9:23
+    t = FC.trade(stock, o, "loser", "touch", 100, target=700, stop_rs=300)
+    assert t["reason"] == "RS_SL" and t["minute_out"] == 4 and abs(t["pnl"] + 300) <= 1
+    assert FC.trade(stock, o, "loser", "touch", 100, target=700)["reason"] == "TARGET"
+    o[1][4] = 20.0                                         # target and rupee SL in the same minute: SL
+    assert FC.trade(stock, o, "loser", "touch", 100, target=700, stop_rs=300)["reason"] == "RS_SL"
+    stock = row(100, 100.5, 98, 99, high={3: 101})           # candle SL comes first at 9:18
+    assert FC.trade(stock, o, "loser", "touch", 100, target=700, stop_rs=300)["reason"] == "SL"
+    o2 = opt(p)
+    o2[0][6], o2[2][6] = 5.0, 5.0                          # opens below the rupee stop: sold at the open
+    t = FC.trade(row(100, 100.5, 98, 99), o2, "loser", "touch", 100, stop_rs=300)
+    assert t["exit"] == 5.0 and t["pnl"] < -300
+
+
+def test_halves_and_flag():
+    assert FC.halves(["2025-01-01", "2026-01-01"]) == "2025-07-02"
+    good = {"profit_factor": 1.5, "trades": 25}
+    assert FC.flagged(good, good) and not FC.flagged(good, {"profit_factor": 1.2, "trades": 25})
+    assert not FC.flagged(good, {"profit_factor": 2.0, "trades": 10})
