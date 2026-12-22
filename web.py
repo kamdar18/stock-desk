@@ -374,6 +374,16 @@ def option_sector_html(msg=None):
         return f'<div class="empty">Sector top 3 test ledger could not be read: {escape(str(ex)[:120])}</div>'
 
 
+def short_paper_html():
+    """The Short paper tab (short_paper.py ledgers). Read only; a broken ledger never breaks the page."""
+    try:
+        import short_paper_view as SPV
+        return SPV.html(inr=inr)
+    except Exception as ex:  # noqa: BLE001
+        from html import escape
+        return f'<div class="empty">Short paper ledgers could not be read: {escape(str(ex)[:120])}</div>'
+
+
 # ---------------- live prices (Dhan) ----------------
 _scrip = {"mtime": 0, "map": {}}
 _pcache = {"t": 0, "key": "", "data": {}}
@@ -688,7 +698,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#optsector" data-t="optsector">Sector top 3 paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#optsector" data-t="optsector">Sector top 3 paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -862,6 +872,10 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 
 <div class="tab" id="tab-optsector">
 {{ osector|safe }}
+</div>
+
+<div class="tab" id="tab-shortpaper">
+{{ shortpaper|safe }}
 </div>
 
 <div class="tab" id="tab-replay">
@@ -1384,7 +1398,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), osector=option_sector_html(msg=osmsg), orunning=option_paper_html(running=True, msg=opmsg))
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), osector=option_sector_html(msg=osmsg), shortpaper=short_paper_html(), orunning=option_paper_html(running=True, msg=opmsg))
 
 
 @app.post("/rules/use")
