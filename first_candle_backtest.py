@@ -66,20 +66,20 @@ NOT_TESTED = ["F&O list on past dates (today's list is used; a stock with no opt
 
 
 # ---------------------------------------------------------------- stock data -> one row a day
-def minute_table(df: pd.DataFrame) -> dict:
-    """{date: (O, H, L, C)} with 16 one-minute candles from 9:15. Works with start or end time stamps."""
+def minute_table(df: pd.DataFrame, n: int = N) -> dict:
+    """{date: (O, H, L, C)} with n one-minute candles from 9:15. Works with start or end time stamps."""
     if df is None or not len(df):
         return {}
     mins = np.asarray(df.index.hour * 60 + df.index.minute)
     first = FIRST if (mins == FIRST).any() else FIRST + 1
     idx = mins - first
-    keep = (idx >= 0) & (idx < N)
+    keep = (idx >= 0) & (idx < n)
     d = df[keep]
     idx = idx[keep]
     out = {}
     for day, i, o, h, l, c in zip(d.index.strftime("%Y-%m-%d"), idx, d["Open"], d["High"], d["Low"], d["Close"]):
         if day not in out:
-            out[day] = tuple(np.full(N, np.nan) for _ in range(4))
+            out[day] = tuple(np.full(n, np.nan) for _ in range(4))
         for arr, v in zip(out[day], (o, h, l, c)):
             arr[i] = float(v)
     return {k: v for k, v in out.items() if not math.isnan(v[0][0]) and not math.isnan(v[3][0])}
@@ -112,7 +112,7 @@ def signal_ok(row: tuple, leg: str) -> bool:
 
 
 # ---------------------------------------------------------------- option candles
-def opt_grid(rows: list) -> dict:
+def opt_grid(rows: list, n: int = N) -> dict:
     """{strike: (O, H, L, C)} one-minute candles from 9:15, nearest offset first when two answers have a minute."""
     pref = {o: n for n, o in enumerate(["ATM", "ATM-1", "ATM+1", "ATM-2", "ATM+2", "ATM-3", "ATM+3"])}
     stamps = [datetime.fromtimestamp(int(r["ts"]), OC.IST) for r in rows if r.get("ts") is not None]
@@ -123,11 +123,11 @@ def opt_grid(rows: list) -> dict:
             continue
         t = datetime.fromtimestamp(int(r["ts"]), OC.IST)
         i = t.hour * 60 + t.minute - first
-        if not 0 <= i < N:
+        if not 0 <= i < n:
             continue
         k = float(r["strike"])
         if k not in out:
-            out[k] = tuple(np.full(N, np.nan) for _ in range(4))
+            out[k] = tuple(np.full(n, np.nan) for _ in range(4))
         p = pref.get(r.get("offset"), 9)
         if rank.get((k, i), 99) <= p:
             continue
@@ -137,8 +137,8 @@ def opt_grid(rows: list) -> dict:
     return out
 
 
-def pick_strike(grid: dict, spot: float) -> float | None:
-    have = [k for k, a in grid.items() if any(not math.isnan(a[0][i]) for i in range(ENTRY, ENTRY + 3))]
+def pick_strike(grid: dict, spot: float, frm: int = ENTRY) -> float | None:
+    have = [k for k, a in grid.items() if any(not math.isnan(a[0][i]) for i in range(frm, frm + 3) if i < len(a[0]))]
     return min(have, key=lambda k: (abs(k - spot), k)) if have else None
 
 
@@ -154,11 +154,18 @@ def target_price(raw: float, lot: int, rs: float) -> float:
 
 def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int, target: float = 0) -> dict | None:
     """Buy at the first option open from 9:16 (up to 9:18), sell at SL, at the Rs target (if any) or at 9:30."""
+    put = leg == "loser"
+    level = stock[1][0] if put else stock[2][0]
+    return run_option(stock, opt, put, level, ENTRY, EXIT, sl_mode, lot, target)
+
+
+def run_option(stock: tuple, opt: tuple, put: bool, level: float, frm: int, exit_at: int, sl_mode: str, lot: int,
+               target: float = 0) -> dict | None:
+    """Buy at the first option open from minute `frm` (up to 2 minutes late). Sell when the stock reaches `level`
+    (SL: above it for a PUT, below it for a CALL), at the Rs target, or at minute `exit_at` (its open)."""
     so, sh, sl, sc = stock
     o, h, l, c = opt
-    put = leg == "loser"
-    level = sh[0] if put else sl[0]
-    start = next((i for i in range(ENTRY, ENTRY + 3) if not math.isnan(o[i]) and o[i] > 0), None)
+    start = next((i for i in range(frm, min(frm + 3, exit_at)) if not math.isnan(o[i]) and o[i] > 0), None)
     if start is None:
         return None
     raw = float(o[start])
@@ -173,7 +180,7 @@ def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int, target: fl
         v = sc[i]
         return not math.isnan(v) and (v > level if put else v < level)
 
-    for i in range(start, EXIT):
+    for i in range(start, exit_at):
         if math.isnan(c[i]):
             gaps += 1
             pending |= hit(i)
@@ -188,16 +195,16 @@ def trade(stock: tuple, opt: tuple, leg: str, sl_mode: str, lot: int, target: fl
             px, why, at = (max(o[i], tp) if i > start else tp), "TARGET", i
             break
     if px is None:
-        if not math.isnan(o[EXIT]):
-            px, at = o[EXIT], EXIT
+        if exit_at < len(o) and not math.isnan(o[exit_at]):
+            px, at = o[exit_at], exit_at
         else:
-            at = next((i for i in range(EXIT - 1, start - 1, -1) if not math.isnan(c[i])), start)
+            at = next((i for i in range(exit_at - 1, start - 1, -1) if not math.isnan(c[i])), start)
             px = c[at]
-        why = "9:30"
+        why = "TIME"
     buy, sell = raw * (1 + OB.SPREAD), max(float(px) * (1 - OB.SPREAD), 0.0)
     pnl = (sell - buy) * lot - OB.charges(buy, sell, lot)
     return {"entry": round(raw, 2), "exit": round(float(px), 2), "reason": why, "minute_out": int(at),
-            "entry_late": start - ENTRY, "gaps": gaps, "pnl": round(pnl)}
+            "entry_late": start - frm, "gaps": gaps, "pnl": round(pnl)}
 
 
 # ---------------------------------------------------------------- whole test
@@ -325,26 +332,27 @@ def _name(sym: str) -> str:
     return sym.replace("&", "_")
 
 
-def opt_file(sym: str, day: str, side: str, off: str) -> Path:
-    return CACHE / "opt" / f"{_name(sym)}_{day}_{side}_{off}.json"
+def opt_file(sym: str, day: str, side: str, off: str, folder: str = "opt") -> Path:
+    return CACHE / folder / f"{_name(sym)}_{day}_{side}_{off}.json"
 
 
-def load_opt(sym: str, day: str, side: str) -> list:
+def load_opt(sym: str, day: str, side: str, folder: str = "opt") -> list:
     rows = []
     for off in OFFSETS:
         try:
-            rows += json.loads(opt_file(sym, day, side, off).read_text(encoding="utf-8")).get("rows") or []
+            rows += json.loads(opt_file(sym, day, side, off, folder).read_text(encoding="utf-8")).get("rows") or []
         except (OSError, ValueError):
             pass
     return rows
 
 
-def fetch_opt(api, sym: str, sec_id: str, day: str, side: str, sleep=time.sleep) -> tuple[int, list]:
-    """Save one stock's 1-minute option candles (9:15-9:31 only) for one day and side. Errors are not saved."""
+def fetch_opt(api, sym: str, sec_id: str, day: str, side: str, sleep=time.sleep, folder: str = "opt",
+              until: str = "09:31") -> tuple[int, list]:
+    """Save one stock's 1-minute option candles (9:15 to `until` only) for one day and side. Errors are not saved."""
     from dhan_api import DhanError
     got, errors = 0, []
     for off in OFFSETS:
-        f = opt_file(sym, day, side, off)
+        f = opt_file(sym, day, side, off, folder)
         if f.exists():
             continue
         b = OC.body(sec_id, day, off, side, 1, interval=1)
@@ -352,7 +360,7 @@ def fetch_opt(api, sym: str, sec_id: str, day: str, side: str, sleep=time.sleep)
             sleep(GAP)
             try:
                 rows = OC.parse(api._post("/charts/rollingoption", b), side, off)
-                rows = [r for r in rows if r["time"][11:] <= "09:31"]
+                rows = [r for r in rows if r["time"][11:] <= until]
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text(json.dumps({"rows": rows}), encoding="utf-8")
                 got += len(rows)
@@ -370,10 +378,11 @@ def fetch_opt(api, sym: str, sec_id: str, day: str, side: str, sleep=time.sleep)
     return got, errors
 
 
-def stock_minutes(api, sym: str, sec_id: str, today: date, days: int) -> pd.DataFrame | None:
-    """1-minute candles 9:15-9:30 for ~`days` days, topped up to today, saved after each stock."""
+def stock_minutes(api, sym: str, sec_id: str, today: date, days: int, folder: str = "min",
+                  n: int = N) -> pd.DataFrame | None:
+    """1-minute candles from 9:15 (n of them) for ~`days` days, topped up to today, saved after each stock."""
     import intraday_backtest as IB
-    f = CACHE / "min" / f"{_name(sym)}.pkl"
+    f = CACHE / folder / f"{_name(sym)}.pkl"
     old = pickle.loads(f.read_bytes()) if f.exists() else None
     start = today - timedelta(days=days)
     if api is None:
@@ -387,7 +396,7 @@ def stock_minutes(api, sym: str, sec_id: str, today: date, days: int) -> pd.Data
     else:
         df = IB._fetch(api, sec_id, "NSE_EQ", "EQUITY", start, today, interval=1)
     mins = df.index.hour * 60 + df.index.minute
-    df = df[(mins >= FIRST) & (mins <= FIRST + N)]
+    df = df[(mins >= FIRST) & (mins <= FIRST + n)]
     df = df[~df.index.duplicated(keep="last")].sort_index()
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_bytes(pickle.dumps(df))
