@@ -106,14 +106,23 @@ def pnl(entry: float, exit_px: float, qty: int, cost_pct: float, sign: int = 1) 
     return sign * (exit_px - entry) * qty - cost_pct / 100 * (entry + exit_px) * qty
 
 
-def run_bars(o, h, l, c, start: int, end: int, entry: float, stop: float, target: float, entry_bar: bool = False):
+def run_bars(o, h, l, c, start: int, end: int, entry: float, stop: float, target: float, entry_bar: bool = False,
+             entry_close: bool = False):
     """Walk candles start..end (long-side prices). Returns (exit price, reason, candle index).
     SL first when SL and target fall in one candle; a gap through a level fills at the open. With entry_bar, candle
-    `start` is the entry candle itself: its open was before the entry, so only the levels count there."""
+    `start` is the entry candle itself: its open was before the entry, so only the levels count there.
+    entry_close (audit only): on the entry candle the SL counts only if it CLOSES under the SL (sold at that close),
+    the best case for a candle whose low may have come before the entry."""
     for k in range(start, end + 1):
         if k >= len(c) or math.isnan(c[k]):
             continue
         first = entry_bar and k == start
+        if first and entry_close:
+            if c[k] < stop:
+                return c[k], "SL", k
+            if h[k] >= target:
+                return target, "TARGET", k
+            continue
         if l[k] <= stop:
             return (stop if first else min(o[k], stop)), "SL", k
         if h[k] >= target:
@@ -340,7 +349,7 @@ def swing_panels(data: dict, index: pd.DatetimeIndex) -> dict:
     return {"p": p, "sig": sig, "stop": stop, "rvol": v / avg_v}
 
 
-def swing_trades(pan: dict, rule: str, nifty_ok: pd.Series | None = None) -> list:
+def swing_trades(pan: dict, rule: str, nifty_ok: pd.Series | None = None, entry_close: bool = False) -> list:
     p = pan["p"]
     O, H, L, C = (p[k].to_numpy() for k in ("Open", "High", "Low", "Close"))
     S = pan["sig"][rule].to_numpy()
@@ -371,7 +380,8 @@ def swing_trades(pan: dict, rule: str, nifty_ok: pd.Series | None = None) -> lis
             taken += 1
             last = min(e + hold - 1, len(dates) - 1)
             o, h, l, c = O[:, j], H[:, j], L[:, j], C[:, j]
-            px, why, at = run_bars(o, h, l, c, e, last, entry, stop, entry + TARGET_R * risk, entry_bar=True)
+            px, why, at = run_bars(o, h, l, c, e, last, entry, stop, entry + TARGET_R * risk, entry_bar=True,
+                                   entry_close=entry_close)
             if why == "TIME" and last < e + hold - 1:
                 why = "OPEN"                      # still running at the end of the data: valued at the last close
             busy_until[j] = at
