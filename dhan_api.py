@@ -63,11 +63,11 @@ class DhanData:
         setattr(DhanData, attr, time.time())
 
     # ------------------------------------------------------------ quotes
-    def quotes(self, eq_ids=(), fno_ids=(), idx_ids=()) -> dict:
+    def quotes(self, eq_ids=(), fno_ids=(), idx_ids=(), bse_fno_ids=()) -> dict:
         """{(segment, security_id_str): {"ltp", "prev_close", and "open" once the stock has traded today}}
         for up to 1000 ids per segment."""
         body = {}
-        for seg, ids in (("NSE_EQ", eq_ids), ("NSE_FNO", fno_ids), ("IDX_I", idx_ids)):
+        for seg, ids in (("NSE_EQ", eq_ids), ("NSE_FNO", fno_ids), ("IDX_I", idx_ids), ("BSE_FNO", bse_fno_ids)):
             ids = [int(x) for x in ids if str(x).strip().isdigit()][:1000]
             if ids:
                 body[seg] = ids
