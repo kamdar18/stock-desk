@@ -792,19 +792,21 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .dbc .big{font-size:20px;font-weight:800;letter-spacing:-.02em;margin-top:2px}
 .dbc .sub{font-size:11.5px;color:var(--mut)}
 .dbsr{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:11px;margin-top:5px}.dbsr span{color:var(--dim)}
-.dbmodal{position:fixed;inset:0;z-index:20;background:rgba(5,8,16,.92);display:none;overflow:auto}
-.dbmodal.on{display:block}.dbpanel{max-width:1200px;margin:0 auto;padding:14px 16px 30px}
+.dbmodal{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;overflow-y:auto;overflow-x:hidden}
+.dbmodal.on{display:block}.dbpanel{max-width:1200px;margin:0 auto;padding:14px 16px 30px;overflow-x:hidden}
+.dbpanel .seg{flex-wrap:wrap;max-width:100%}.dbpanel .seg button{white-space:normal}.dbpanel .slctl{gap:8px}
+.dblevels{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:3px 12px;font-size:12px;margin-top:8px}
 .dbmh{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.dbmh .sym{font-size:22px}
 .dbopt{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0;font-size:13px}
 .dbopt .seg button{min-height:34px;padding:6px 10px}
 .dbchips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.dbchips button{cursor:pointer;font:600 12px Inter,sans-serif;padding:6px 10px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--mut)}
 .dbchips button.on{color:#fff;border-color:#6366f1;background:#6366f133}
-.dbbox{position:relative;height:62vh;min-height:340px;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.dbbox{position:relative;width:100%;height:62vh;min-height:340px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
 .dbbox canvas.ov{position:absolute;left:0;top:0;pointer-events:none;z-index:3}
 .dblog{display:flex;gap:6px;overflow-x:auto;margin-top:8px;padding-bottom:4px}.dblog button{flex:0 0 auto;cursor:pointer;font:500 12px Inter,sans-serif;padding:6px 10px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 .dblog button b{color:var(--acc2);margin-right:4px}
 @media(max-width:900px){.dbmain{grid-template-columns:1fr;gap:12px}.dbflow{display:none}.dbsecs{max-height:180px}}
-@media(max-width:700px){.dbgrid{grid-template-columns:1fr 1fr;gap:6px}.dbc{padding:8px}.dbc .big{font-size:17px}.dbsr{grid-template-columns:1fr}.dbpanel{padding:10px}.dbbox{height:58vh}}
+@media(max-width:700px){.dbpanel .seg button{padding:7px 9px;font-size:12px;min-height:34px}.dbchips button{padding:5px 9px;font-size:11.5px}.dbopt .seg button{font-size:11.5px}.dbgrid{grid-template-columns:1fr 1fr;gap:6px}.dbc{padding:8px}.dbc .big{font-size:17px}.dbsr{grid-template-columns:1fr}.dbpanel{padding:10px}.dbbox{height:58vh}}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
  .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
@@ -1036,11 +1038,12 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="dbmh"><div id="dbHead"></div><button class="btn" type="button" id="dbClose">Close ✕</button></div>
 <div class="dbopt" id="dbOpt"></div>
 <div class="slctl" style="margin:6px 0"><div class="seg" id="dbTf"><button type="button" data-tf="1m">1m</button><button type="button" data-tf="3m">3m</button><button type="button" data-tf="5m" class="on">5m</button><button type="button" data-tf="15m">15m</button><button type="button" data-tf="1H">1H</button><button type="button" data-tf="D">D</button></div>
-<div class="seg" id="dbValid"><button type="button" data-v="1" class="on">Valid only</button><button type="button" data-v="0">All</button></div>
+<div class="seg" id="dbValid"><button type="button" data-v="near" class="on">Near price</button><button type="button" data-v="valid">Valid only</button><button type="button" data-v="all">All</button></div>
 <div class="seg" id="dbMode"><button type="button" data-m="confirmed" class="on">Confirmed</button><button type="button" data-m="instant">Instant</button></div></div>
 <div class="dbchips" id="dbLayers"><button type="button" data-k="ob" class="on">Order blocks</button><button type="button" data-k="fvg" class="on">Fair value gaps</button><button type="button" data-k="st" class="on">Structure</button><button type="button" data-k="liq" class="on">Liquidity</button><button type="button" data-k="vwap">VWAP</button><button type="button" data-k="vp" class="on">Volume profile</button></div>
 <div class="dbbox" id="dbBox"></div>
 <div class="mut" id="dbMsg" style="font-size:12.5px;margin-top:6px"></div>
+<div class="dblevels" id="dbLevels"></div>
 <div class="dblog" id="dbLog"></div>
 </div></div>
 </div>
@@ -1680,7 +1683,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 
   // ---------------- chart view
   var modal=document.getElementById('dbModal'), box=document.getElementById('dbBox'), head=document.getElementById('dbHead'), optEl=document.getElementById('dbOpt'), msg=document.getElementById('dbMsg'), logEl=document.getElementById('dbLog');
-  var cv={sym:null,fut:false,tf:'5m',valid:true,mode:'confirmed',layers:{ob:true,fvg:true,st:true,liq:true,vwap:false,vp:true}}, C=null, chart=null, cs=null, vs=null, ws=null, ov=null, ctimer=null, fitted=false, libLoading=false, oi=null, otimer=null;
+  var cv={sym:null,fut:false,tf:'5m',valid:true,mode:'confirmed',layers:{ob:true,fvg:true,st:true,liq:true,vwap:false,vp:true},show:'near'}, C=null, chart=null, cs=null, vs=null, ws=null, ov=null, ctimer=null, fitted=false, libLoading=false, oi=null, otimer=null;
   function lib(cb){
     if(window.LightweightCharts)return cb();
     if(libLoading)return setTimeout(function(){lib(cb)},200);
@@ -1714,52 +1717,74 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     }).catch(function(){});
     otimer=setTimeout(optPrice,15000);
   }
+  function near(list){
+    // zones to draw: "near" = valid ones within 1.5% of the last price (6% on daily), nearest 4 of each kind
+    var px=C.last_close||0, lim=cv.tf==='D'?0.06:0.015;
+    if(cv.show==='all')return list;
+    var v=list.filter(function(z){return z.bi==null});
+    if(cv.show==='valid'||!px)return v;
+    return v.map(function(z){return [z,px>=z.bot&&px<=z.top?0:Math.min(Math.abs(px-z.bot),Math.abs(px-z.top))/px]})
+      .filter(function(x){return x[1]<=lim}).sort(function(a,b){return a[1]-b[1]}).slice(0,4).map(function(x){return x[0]});
+  }
+  var SHORT={'15m high':'15m H','15m low':'15m L','1st hour high':'1h H','1st hour low':'1h L'};
   function drawOv(){
     if(!chart||!C||!C.candles||!ov)return;
     var dpr=window.devicePixelRatio||1, ts=chart.timeScale(), W=ts.width(), H=box.clientHeight-ts.height();
     ov.width=box.clientWidth*dpr; ov.height=box.clientHeight*dpr; ov.style.width=box.clientWidth+'px'; ov.style.height=box.clientHeight+'px';
     var g=ov.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,box.clientWidth,box.clientHeight);
     g.save(); g.beginPath(); g.rect(0,0,W,H); g.clip(); g.font='10px Inter,sans-serif'; g.textBaseline='top';
-    var n=C.candles.length, sp=(ts.logicalToCoordinate(1)||0)-(ts.logicalToCoordinate(0)||0);
+    var n=C.candles.length, sp=(ts.logicalToCoordinate(1)||0)-(ts.logicalToCoordinate(0)||0), labels=[], used=[];
     function X(i){var x=ts.logicalToCoordinate(i);return x==null?null:x}
     function Y(p){return cs.priceToCoordinate(p)}
-    function zone(z,end,fill,line,label){
+    function lab(t,x,y,col,right){labels.push([t,x,y,col,right])}
+    function zone(z,end,fill,line,t){
       var x1=X(z.i), x2=end!=null?X(end):X(n-1)+sp, y1=Y(z.top), y2=Y(z.bot); if(x1==null||x2==null||y1==null||y2==null)return;
       x1-=sp/2; if(x2<0||x1>W)return;
       var dead=end!=null; g.globalAlpha=dead?0.35:1; g.fillStyle=fill; g.fillRect(x1,y1,x2-x1,Math.max(1,y2-y1));
-      g.strokeStyle=line; g.setLineDash(dead?[3,3]:[]); g.strokeRect(x1,y1,x2-x1,Math.max(1,y2-y1)); g.setLineDash([]);
-      g.fillStyle=line; g.fillText(label,Math.max(x1,2)+3,y1+2); g.globalAlpha=1;
+      g.strokeStyle=line; g.setLineDash(dead?[3,3]:[]); g.strokeRect(x1,y1,x2-x1,Math.max(1,y2-y1)); g.setLineDash([]); g.globalAlpha=1;
+      lab(t,Math.max(x1,2)+2,y1+1,line,false);
     }
-    if(cv.layers.ob)(C.obs||[]).forEach(function(z){
-      if(cv.valid&&z.bi!=null)return; var b=z.dir>0;
-      zone(z,z.bi,b?'rgba(34,197,94,.14)':'rgba(244,63,94,.14)',b?'#4ade80':'#fb7185','Order block '+z.bot.toFixed(2)+'-'+z.top.toFixed(2)+(z.test?' tested '+z.test:'')+(z.brk?' broken '+z.brk:''));
-    });
-    if(cv.layers.fvg)(C.fvgs||[]).forEach(function(z){
-      if(cv.valid&&z.bi!=null)return; var b=z.dir>0;
-      zone(z,z.bi,b?'rgba(99,102,241,.16)':'rgba(245,158,11,.14)',b?'#a5b4fc':'#fbbf24','FVG '+z.bot.toFixed(2)+'-'+z.top.toFixed(2)+(z.fill?' filled '+z.fill:z.touch?' touched '+z.touch:''));
-    });
-    if(cv.layers.st)(C.events||[]).forEach(function(e){
-      var x1=X(e.from_i), x2=X(e.i), y=Y(e.level); if(x1==null||x2==null||y==null||x2<0||x1>W)return; var up=e.dir>0;
-      g.strokeStyle=up?'#22c55e':'#f43f5e'; g.setLineDash([4,3]); g.beginPath(); g.moveTo(x1,y); g.lineTo(x2,y); g.stroke(); g.setLineDash([]);
-      g.fillStyle=g.strokeStyle; g.font='bold 10px Inter,sans-serif'; g.fillText(e.kind,(x1+x2)/2-12,up?y-13:y+3); g.font='10px Inter,sans-serif';
-    });
-    if(cv.layers.liq)(C.liq||[]).forEach(function(l){
-      var y=Y(l.p); if(y==null)return; g.strokeStyle=l.swept?'#64748b':'#22d3ee'; g.setLineDash([2,4]); g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); g.setLineDash([]);
-      var t=l.name+' '+l.p.toFixed(2)+(l.swept?' swept '+l.swept:''); g.fillStyle=g.strokeStyle; g.fillText(t,W-g.measureText(t).width-6,y-12);
-    });
     var P=C.profile;
     if(cv.layers.vp&&P&&P.rows&&P.rows.length){
-      var mx=Math.max.apply(null,P.rows)||1, bw=W*0.18;
+      var mx=Math.max.apply(null,P.rows)||1, bw=W*0.16;
       P.rows.forEach(function(v,k){var y1=Y(P.low+(k+1)*P.step),y2=Y(P.low+k*P.step); if(y1==null||y2==null)return;
-        var inside=P.low+(k+0.5)*P.step>=P.val&&P.low+(k+0.5)*P.step<=P.vah; g.fillStyle=inside?'rgba(148,163,184,.32)':'rgba(148,163,184,.14)';
+        var inside=P.low+(k+0.5)*P.step>=P.val&&P.low+(k+0.5)*P.step<=P.vah; g.fillStyle=inside?'rgba(148,163,184,.30)':'rgba(148,163,184,.12)';
         g.fillRect(W-v/mx*bw,y1,v/mx*bw,Math.max(1,y2-y1-1))});
       [['POC',P.poc,'#facc15',[]],['VAH',P.vah,'#94a3b8',[4,3]],['VAL',P.val,'#94a3b8',[4,3]]].forEach(function(l){
         var y=Y(l[1]); if(y==null)return; g.strokeStyle=l[2]; g.setLineDash(l[3]); g.beginPath(); g.moveTo(W-bw,y); g.lineTo(W,y); g.stroke(); g.setLineDash([]);
-        g.fillStyle=l[2]; g.fillText(l[0]+' '+l[1].toFixed(2),W-bw-g.measureText(l[0]+' '+l[1].toFixed(2)).width-4,y-6)});
+        if(l[0]==='POC')lab('POC '+l[1].toFixed(2),W-4,y-6,l[2],true)});
     }
+    if(cv.layers.liq)(C.liq||[]).forEach(function(l){
+      var y=Y(l.p); if(y==null)return; g.strokeStyle=l.swept?'#64748b':'#22d3ee'; g.setLineDash([2,4]); g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); g.setLineDash([]);
+      lab((SHORT[l.name]||l.name)+' '+l.p.toFixed(2),W-4,y-6,g.strokeStyle,true);
+    });
+    if(cv.layers.ob)near(C.obs||[]).forEach(function(z){var b=z.dir>0;
+      zone(z,z.bi,b?'rgba(34,197,94,.13)':'rgba(244,63,94,.13)',b?'#4ade80':'#fb7185','OB '+z.bot.toFixed(2)+'-'+z.top.toFixed(2))});
+    if(cv.layers.fvg)near(C.fvgs||[]).forEach(function(z){var b=z.dir>0;
+      zone(z,z.bi,b?'rgba(99,102,241,.15)':'rgba(245,158,11,.13)',b?'#a5b4fc':'#fbbf24','FVG '+z.bot.toFixed(2)+'-'+z.top.toFixed(2))});
+    if(cv.layers.st)(C.events||[]).slice(-12).forEach(function(e){
+      var x1=X(e.from_i), x2=X(e.i), y=Y(e.level); if(x1==null||x2==null||y==null||x2<0||x1>W)return; var up=e.dir>0;
+      g.strokeStyle=up?'#22c55e':'#f43f5e'; g.setLineDash([4,3]); g.beginPath(); g.moveTo(x1,y); g.lineTo(x2,y); g.stroke(); g.setLineDash([]);
+      lab(e.kind,(x1+x2)/2-12,up?y-12:y+2,g.strokeStyle,false);
+    });
+    // labels last, each only where it overlaps none drawn before it, on a dark backing so it stays readable
+    labels.forEach(function(L){
+      var w=g.measureText(L[0]).width+6, x=L[4]?L[1]-w:L[1], y=L[2], h=12;
+      if(x<0||y<0||y+h>H)return;
+      for(var k=0;k<used.length;k++){var u=used[k];if(x<u[0]+u[2]&&x+w>u[0]&&y<u[1]+u[3]&&y+h>u[1])return}
+      used.push([x,y,w,h]); g.fillStyle='rgba(10,15,28,.78)'; g.fillRect(x,y,w,h); g.fillStyle=L[3]; g.fillText(L[0],x+3,y+1);
+    });
     g.restore();
   }
-  var raf=0; function sched(){cancelAnimationFrame(raf);raf=requestAnimationFrame(drawOv)}
+  function levelsList(){
+    var el=document.getElementById('dbLevels'); if(!el||!C)return; var r=[];
+    if(cv.layers.liq)(C.liq||[]).forEach(function(l){r.push('<div><span class="dim">'+esc(l.name)+'</span> <b class="num">'+l.p.toFixed(2)+'</b>'+(l.swept?' <span class="mut">swept '+esc(l.swept)+'</span>':'')+'</div>')});
+    var P=C.profile; if(cv.layers.vp&&P)r.push('<div><span class="dim">POC · value area</span> <b class="num">'+P.poc.toFixed(2)+'</b> <span class="mut num">'+P.val.toFixed(2)+'-'+P.vah.toFixed(2)+'</span></div>');
+    if(cv.layers.ob)near(C.obs||[]).forEach(function(z){r.push('<div><span class="'+(z.dir>0?'pos':'neg')+'">'+(z.dir>0?'Bullish':'Bearish')+' OB</span> <b class="num">'+z.bot.toFixed(2)+'-'+z.top.toFixed(2)+'</b>'+(z.brk?' <span class="mut">broken '+esc(z.brk)+'</span>':z.test?' <span class="mut">tested '+esc(z.test)+'</span>':'')+'</div>')});
+    if(cv.layers.fvg)near(C.fvgs||[]).forEach(function(z){r.push('<div><span class="'+(z.dir>0?'pos':'neg')+'">'+(z.dir>0?'Up':'Down')+' FVG</span> <b class="num">'+z.bot.toFixed(2)+'-'+z.top.toFixed(2)+'</b>'+(z.fill?' <span class="mut">filled '+esc(z.fill)+'</span>':z.touch?' <span class="mut">touched '+esc(z.touch)+'</span>':'')+'</div>')});
+    el.innerHTML=r.join('');
+  }
+  var raf=0; function sched(){cancelAnimationFrame(raf);raf=requestAnimationFrame(function(){drawOv();levelsList()})}
   function draw(){
     if(!C||!C.candles||!C.candles.length){if(chart){chart.remove();chart=null}msg.textContent=(C&&C.note)||'No candles yet.';return}
     msg.textContent=C.note||((C.live?'Last candle still forming; order blocks and breaks use finished candles only. ':'')+(cv.tf==='D'?'Daily candles from the scan; liquidity and VWAP are for intraday charts.':''));
@@ -1808,7 +1833,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   document.getElementById('dbClose').onclick=closeChart;
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&modal.classList.contains('on'))closeChart()});
   [].forEach.call(document.querySelectorAll('#dbTf button'),function(b){b.onclick=function(){cv.tf=b.dataset.tf;tfBtns();fitted=false;getChart(false)}});
-  [].forEach.call(document.querySelectorAll('#dbValid button'),function(b){b.onclick=function(){cv.valid=b.dataset.v==='1';[].forEach.call(document.querySelectorAll('#dbValid button'),function(x){x.classList.toggle('on',x===b)});sched()}});
+  [].forEach.call(document.querySelectorAll('#dbValid button'),function(b){b.onclick=function(){cv.show=b.dataset.v;[].forEach.call(document.querySelectorAll('#dbValid button'),function(x){x.classList.toggle('on',x===b)});sched()}});
   [].forEach.call(document.querySelectorAll('#dbMode button'),function(b){b.onclick=function(){cv.mode=b.dataset.m;[].forEach.call(document.querySelectorAll('#dbMode button'),function(x){x.classList.toggle('on',x===b)});getChart(false)}});
   [].forEach.call(document.querySelectorAll('#dbLayers button'),function(b){b.onclick=function(){var k=b.dataset.k;cv.layers[k]=!cv.layers[k];b.classList.toggle('on',cv.layers[k]);if(k==='vwap')draw();else sched()}});
 })();
