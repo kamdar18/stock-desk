@@ -1369,14 +1369,15 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function paint(j){
     last=j;
     var p=j.pick, f=j.first, s=j.signal, o=j.opt, lv=j.live, r=j.result, h='';
-    var rule=j.rule||{until:585,below:'low'}, until=Math.floor(rule.until/60)+':'+('0'+rule.until%60).slice(-2);
+    var rule=j.rule||{until:570,below:'low'}, until=Math.floor(rule.until/60)+':'+('0'+rule.until%60).slice(-2);
     tm.textContent=lv&&lv.at?'Updated '+lv.at+(j.open?' · every minute':' · market closed'):'';
     if(!j.ready||!p){
-      h='<div class="empty">'+(j.ready&&j.note?esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'. ':'')+'The pick is made from the Stock list prices at 9:16 on a market day (No. 1 F&amp;O loser from yesterday’s close). This tab fills in by itself from then on.</div>';
+      h='<div class="empty">'+(j.ready&&j.note?esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'. ':'')+'The pick is the Stock list’s Declines No. 1 (F&amp;O only, from yesterday’s close) at 9:16 on a market day. No signal or entry after 9:30. This tab fills in by itself from 9:16.</div>';
     }else{
       h+='<div class="slspot" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">';
-      h+='<div><span class="mut">No. 1 F&amp;O loser '+(p.source==='open'?'by today’s open (no 9:16 prices were saved today)':'at '+esc(p.at))+'</span><br><b style="font-size:18px">'+esc(p.symbol)+'</b> <span class="neg num">'+p.chg.toFixed(2)+'%</span> <span class="fno">lot '+p.lot+'</span>'+
+      h+='<div><span class="mut">'+(p.source==='open'?'No. 1 F&amp;O loser by today’s open (no 9:16 prices were saved today)':'Stock list Declines No. 1 (F&amp;O only) at '+esc(p.at))+'</span><br><b style="font-size:18px">'+esc(p.symbol)+'</b> <span class="neg num">'+p.chg.toFixed(2)+'%</span> <span class="fno">lot '+p.lot+'</span>'+
         '<div class="dim" style="font-size:11.5px;margin-top:3px">Next: '+(p.top||[]).slice(1).map(function(x){return esc(x.symbol)+' '+x.chg.toFixed(2)+'%'}).join(' · ')+'</div>'+
+        (p.list_no1&&p.list_no1!==p.symbol?'<div class="dim" style="font-size:11.5px;margin-top:3px">The list showed '+esc(p.list_no1)+' first, left out: move over 20%.</div>':'')+
         ((p.odd||[]).length?'<div class="dim" style="font-size:11.5px;margin-top:3px">Left out (move over 20%, likely a split, bonus or wrong close): '+p.odd.map(esc).join(', ')+'</div>':'')+'</div>';
       h+='<div><span class="mut">9:15 first 1-min candle</span><br>'+(f?'O '+px(f.open)+' · H <b>'+px(f.high)+'</b> · L '+px(f.low)+' · C '+px(f.close)+' <span class="'+(f.red?'neg':'pos')+'">'+(f.red?'red':'green')+'</span>':'<span class="dim">Waiting for the candle from Dhan</span>')+'</div>';
       h+='<div><span class="mut">Signal</span><br>'+(s?'<b class="neg">'+esc(s.why)+'</b>':j.note?'<span class="dim">'+esc(j.note)+'</span>':f?'<span class="dim">Not yet: watching for a 1-min close under the 9:15 '+esc(rule.below)+' ('+px(rule.below==='low'?f.low:f.open)+') until '+until+'</span>':'<span class="dim">–</span>')+'</div>';
@@ -1393,7 +1394,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
       }
       if(s&&!o&&j.note)h+='<div class="why mut" style="margin:0 0 8px">'+esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'.</div>';
       if(r)h+='<div class="why" style="margin:0 0 8px"><b class="'+(r.pnl>=0?'pos':'neg')+'">'+esc(r.status)+' at '+esc(r.time)+'</b>: '+esc(WHY[r.status]||'')+', put '+px(r.price)+', '+inr(r.pnl)+' for 1 lot before charges. You sell in Dhan; this only shows where the rule’s levels were.</div>';
-      h+='<p class="dim" style="font-size:12px">Rule: No. 1 F&amp;O loser from yesterday’s close at 9:16. Signal when the 9:15 candle closes red, else on the first 1-min close under the 9:15 '+esc(rule.below)+' until '+until+'. Put: nearest expiry, strike nearest the stock at the signal, entry at the ask then. SL: ₹1,000 loss or the stock above the 9:15 high. Out at ₹1,000 profit. One trade a day. Display only.</p>';
+      h+='<p class="dim" style="font-size:12px">Rule: Stock list Declines No. 1 (F&amp;O only, from yesterday’s close) at 9:16. Signal when the 9:15 candle closes red, else on the first 1-min close under the 9:15 '+esc(rule.below)+' until '+until+'; no trade after '+until+'. Put: nearest expiry, strike nearest the stock at the signal, entry at the ask then. SL: ₹1,000 loss or the stock above the 9:15 high. Out at ₹1,000 profit. One trade a day. Display only.</p>';
     }
     body.innerHTML=h;
     draw(j);

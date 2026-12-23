@@ -11,7 +11,8 @@ What this file works out, every minute in market hours (run_live.sh, after the S
   First candle: the stock's 9:15 1-minute candle (open, high, low, close), from Dhan's 1-minute candles.
   Signal: the 9:15 candle closed under its open (red): signal at 9:16. If not, the first later 1-minute candle
      that closes under the 9:15 candle's low (FIRSTMIN_BELOW=open: under its open instead), up to the candle
-     that ends at 9:45 (FIRSTMIN_UNTIL). The signal comes after that candle has finished.
+     that ends at 9:30 (FIRSTMIN_UNTIL; Hardik, 23 Dec: no trade after 9:30). The signal comes after that
+     candle has finished, so the latest entry is 9:30.
   ATM put: nearest expiry, the strike nearest the stock price at the signal (before a signal: nearest now).
      Live bid / ask / last price from Dhan's option chain every minute, and its 1-minute candles for the chart.
   Levels, for 1 lot: entry = the ask at the first check after the signal; Rs 1,000 profit price =
@@ -57,12 +58,12 @@ VERSION = 2                     # a state file of an older version is started ag
 
 
 def _until() -> int:
-    s = os.getenv("FIRSTMIN_UNTIL", "09:45")
+    s = os.getenv("FIRSTMIN_UNTIL", "09:30")
     try:
         h, m = (int(x) for x in s.split(":"))
         return h * 60 + m
     except ValueError:
-        return 9 * 60 + 45
+        return 9 * 60 + 30
 
 
 def _below() -> str:
@@ -95,6 +96,17 @@ def moves(snap: dict, lots: dict) -> list:
     prev, ltp = snap.get("prev") or {}, snap.get("ltp") or {}
     rows = [{"symbol": s, "chg": pct(ltp.get(s), prev.get(s)), "ltp": ltp.get(s)} for s in ltp if s in lots]
     return [r for r in rows if r["chg"] is not None]
+
+
+def list_losers(snap: dict, snapfile: dict, lots: dict, n: int = 6) -> list:
+    """The Stock list's own Declines column (All, F&O only, % from yesterday's close), as the list showed it
+    with these prices: same stocks, same order. [{symbol, chg, ltp}]"""
+    import stock_list as SL
+    sf = {"date": (snapfile or {}).get("date"), "sector": (snapfile or {}).get("sector") or {},
+          "large": (snapfile or {}).get("large") or [], "prev": snap.get("prev") or {},
+          "open": (snapfile or {}).get("open") or {}, "snaps": [{"t": snap["t"], "ltp": snap.get("ltp") or {}}]}
+    v = SL.build_view(sf, None, SL.ALL, "prev", 0, lots=lots, fno=True)
+    return [{"symbol": r["symbol"], "chg": r["chg"], "ltp": r["ltp"]} for r in v["dec"][:n]]
 
 
 def rank_losers(snap: dict, lots: dict, n: int = 5, max_move: float = MAX_MOVE) -> list:
@@ -343,7 +355,10 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         if not ps:
             st["note"] = "waiting for the 9:16 Stock list prices"
             return st
-        top = rank_losers(ps, lots)
+        board = list_losers(ps, snapfile, lots, n=12)          # the Stock list's Declines column, in its order
+        top = [r for r in board if r["chg"] >= -MAX_MOVE][:5]
+        if not board:                                            # (no sectors in the file: plain ranking)
+            top = rank_losers(ps, lots)
         ids = {v: k for k, v in (snapfile.get("ids") or {}).items()}
         if not top or top[0]["symbol"] not in ids:
             st["note"] = "no F&O loser at 9:16"
@@ -351,7 +366,8 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         sym = top[0]["symbol"]
         st["pick"] = {"symbol": sym, "sid": str(ids[sym]), "lot": int(lots[sym]), "chg": top[0]["chg"],
                       "ltp": top[0]["ltp"], "prev": (ps["prev"] or {}).get(sym), "at": ps["t"][11:16], "top": top,
-                      "source": ps["source"], "odd": odd_moves(ps, lots)}
+                      "source": ps["source"], "odd": odd_moves(ps, lots),
+                      "list_no1": board[0]["symbol"] if board else None}
         st["note"] = None
         say(f"  pick {sym} {top[0]['chg']}% ({ps['source']} prices, {ps['t'][11:16]})")
     p = st["pick"]
