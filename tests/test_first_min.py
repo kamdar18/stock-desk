@@ -210,3 +210,16 @@ def test_late_start_without_put_candles_shows_no_entry():
     st = run(st, datetime(2026, 12, 23, 11, 26, 5), FakeApi(bid=183.85, ask=499.0, ltp=15533.45), stock, [])
     assert st["signal"]["candle"] == "09:17" and st["opt"] is None and st["result"] is None and "09:17" in st["note"]
     assert st["live"]["price"] == 341.43 and st["live"]["stale"] is True
+
+
+def test_stock_list_916_prices_only_from_916_to_920():
+    now = datetime.fromisoformat(f"{DAY} 12:15:04")          # code installed late in the day
+    f = SL.add_snapshot(None, {"SRF": {"ltp": 2500.0, "prev_close": 2584.0}}, {}, now)
+    assert "s916" not in f
+
+
+def test_late_saved_916_prices_are_not_used():
+    sf = snapfile()
+    sf["snaps"], sf["open"] = [], {"SRF": 2530.0}
+    sf["s916"] = {"t": "2026-12-23 12:15:04", "ltp": {"SRF": 2500.0}, "prev": {"SRF": 2584.0}}
+    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 12, 20))["source"] == "open"
