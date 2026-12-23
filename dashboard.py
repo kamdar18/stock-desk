@@ -43,6 +43,7 @@ volume traded at the ask ("buyers %"), which needs a tick-by-tick feed, and pre-
     python dashboard.py           # one update (cron every minute in market hours, via run_dash.sh)
     python dashboard.py --force   # one update even outside market hours
     python dashboard.py --no-fetch   # no Dhan candle calls (when the 15-minute Stock list job is running)
+    python dashboard.py delivery     # NSE delivery % files (evening, run_dash.sh delivery; also after the 3:45 scan)
     python dashboard.py --close      # the last session's board, after the market shuts (run_daily.sh, or the
                                      # website when the saved board is older than the last saved prices)
 """
@@ -75,6 +76,20 @@ ADR_DAYS = 50
 DAYS_5M = 8             # trading days of 5-minute candles analysed for a card
 FETCH_N = int(os.getenv("DASH_FETCH", "20"))      # fresh candles for this many stocks on each side
 MAX_MOVE = 20.0
+FVG_MID = 1.5           # an FVG's middle candle: at least this many times the 20-candle average range
+FVG_GAP = 0.3           # and the gap itself at least this many times that average
+IB_MIN = 60             # first-hour range (initial balance): 9:15-10:15
+OI_FLAT = 0.5           # % change in open interest under this is no buildup
+NEAR_52W = 2.0          # within this % of the 52-week high counts as near it
+HI_DAYS = 250           # daily candles in the 52-week high
+VA_SHARE = 0.70         # value area: the prices holding 70% of the day's volume
+VP_BINS = 40            # price rows in the volume profile
+DELIV_DAYS = 20         # delivery % is compared with its average over this many earlier sessions
+DELIV_HIGH = 1.5        # this many times the average is marked high
+DELIV_FILE = HERE / "reports" / "dash_delivery.json"
+OI_FILE = HERE / "reports" / "dash_oi.json"
+FUT_FILE = HERE / "reports" / "dash_futures.pkl"
+NSE_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
 VOL_BARS = 30
 OPEN_MIN = 9 * 60 + 15
 FUTS = [("NIFTY", "NSE"), ("BANKNIFTY", "NSE"), ("SENSEX", "BSE")]
@@ -228,13 +243,15 @@ def analyze(bars: list, mode: str = "confirmed", k: int = SWING_K) -> dict:
                 add_ob(1, j - 1, j, "instant")
             if C[j - 1] > O[j - 1] and C[j] < L[j - 1]:
                 add_ob(-1, j - 1, j, "instant")
-        # fair value gap that this candle completes (all 3 candles in one session)
-        if j >= 2 and bars[j][0][:10] == bars[j - 2][0][:10]:
-            if L[j] > H[j - 2]:
+        # fair value gap that this candle completes (all 3 candles in one session, a big middle candle, a real gap)
+        w = rng[max(0, j - 1 - AVG_N):j - 1] if j >= 2 else []
+        avg = sum(w) / len(w) if w else 0
+        if j >= 2 and avg > 0 and bars[j][0][:10] == bars[j - 2][0][:10] and rng[j - 1] >= FVG_MID * avg:
+            if L[j] > H[j - 2] and L[j] - H[j - 2] >= FVG_GAP * avg:
                 g = {"dir": 1, "top": L[j], "bot": H[j - 2], "i": j - 1, "fi": j, "touch_i": None, "fill_i": None}
                 fvgs.append(g)
                 live_fvg.append(g)
-            elif H[j] < L[j - 2]:
+            elif H[j] < L[j - 2] and L[j - 2] - H[j] >= FVG_GAP * avg:
                 g = {"dir": -1, "top": L[j - 2], "bot": H[j], "i": j - 1, "fi": j, "touch_i": None, "fill_i": None}
                 fvgs.append(g)
                 live_fvg.append(g)
@@ -243,7 +260,8 @@ def analyze(bars: list, mode: str = "confirmed", k: int = SWING_K) -> dict:
 
 
 def liquidity(bars: list, day: str | None = None) -> list:
-    """Yesterday's high / low and today's first-15-minute high / low, each with the time it was swept (or None).
+    """Yesterday's high / low, today's first-15-minute high / low and first-hour high / low (9:15-10:15), each with
+    the time it was swept (or None).
     `bars` are intraday candles; today = `day` (default: the last day in them), yesterday = the day before it."""
     days = sorted({b[0][:10] for b in bars})
     if not days:
@@ -256,14 +274,15 @@ def liquidity(bars: list, day: str | None = None) -> list:
         prev = [b for b in bars if b[0][:10] == before[-1]]
         out += [{"name": "PDH", "p": max(b[2] for b in prev), "side": 1},
                 {"name": "PDL", "p": min(b[3] for b in prev), "side": -1}]
-    first = [b for b in today if _mins(b[0]) < OPEN_MIN + 15]
-    after = [b for b in today if _mins(b[0]) >= OPEN_MIN + 15]
-    if first and after:
-        out += [{"name": "15m high", "p": max(b[2] for b in first), "side": 1, "after": True},
-                {"name": "15m low", "p": min(b[3] for b in first), "side": -1, "after": True}]
+    for mins, name in ((15, "15m"), (IB_MIN, "1st hour")):
+        first = [b for b in today if _mins(b[0]) < OPEN_MIN + mins]
+        after = [b for b in today if _mins(b[0]) >= OPEN_MIN + mins]
+        if first and after:
+            out += [{"name": f"{name} high", "p": max(b[2] for b in first), "side": 1, "after": after},
+                    {"name": f"{name} low", "p": min(b[3] for b in first), "side": -1, "after": after}]
     for lv in out:
         lv["swept"] = None
-        for b in (after if lv.pop("after", False) else today):
+        for b in lv.pop("after", None) or today:
             if (lv["side"] > 0 and b[2] > lv["p"] and b[4] < lv["p"]) or (lv["side"] < 0 and b[3] < lv["p"] and b[4] > lv["p"]):
                 lv["swept"] = b[0][11:16]
                 break
@@ -330,6 +349,78 @@ def near_ob(price: float, obs: list, pct: float = 0.3) -> bool:
     return False
 
 
+def ib_note(price: float, liq: list) -> str | None:
+    """Where the price is against the first-hour range, once that hour has ended."""
+    hi = next((lv["p"] for lv in liq if lv["name"] == "1st hour high"), None)
+    lo = next((lv["p"] for lv in liq if lv["name"] == "1st hour low"), None)
+    if hi is None or lo is None or not price:
+        return None
+    return "Above 1st hour high" if price > hi else "Below 1st hour low" if price < lo else "Inside 1st hour range"
+
+
+def volume_profile(bars: list, bins: int = VP_BINS, share: float = VA_SHARE) -> dict | None:
+    """Estimated volume profile of these candles (one session): each candle's volume spread evenly over its
+    high-low range. POC = the price row with most volume; value area = the rows around it holding `share` of it.
+    An estimate from candles, not from every trade."""
+    if not bars:
+        return None
+    lo, hi = min(b[3] for b in bars), max(b[2] for b in bars)
+    if hi <= lo:
+        return None
+    step = (hi - lo) / bins
+    vol = [0.0] * bins
+    for t, o, h, low, c, v in bars:
+        if not v:
+            continue
+        a, z = int((low - lo) / step), min(bins - 1, int((h - lo) / step))
+        a = min(a, bins - 1)
+        for k in range(a, z + 1):
+            vol[k] += v / (z - a + 1)
+    total = sum(vol)
+    if not total:
+        return None
+    poc = max(range(bins), key=lambda k: vol[k])
+    a = z = poc
+    got = vol[poc]
+    while got < share * total and (a > 0 or z < bins - 1):
+        up = vol[z + 1] if z < bins - 1 else -1
+        dn = vol[a - 1] if a > 0 else -1
+        if up >= dn:
+            z += 1
+            got += up
+        else:
+            a -= 1
+            got += dn
+    return {"poc": round(lo + (poc + 0.5) * step, 2), "val": round(lo + a * step, 2), "vah": round(lo + (z + 1) * step, 2),
+            "step": round(step, 4), "low": round(lo, 2), "rows": [round(x) for x in vol]}
+
+
+def vp_note(price: float, vp: dict | None) -> str | None:
+    if not vp or not price:
+        return None
+    where = "Above value area" if price > vp["vah"] else "Below value area" if price < vp["val"] else "Inside value area"
+    return f"{where} · POC {vp['poc']:.2f}"
+
+
+def oi_label(price_chg, oi_chg, flat: float = OI_FLAT) -> str | None:
+    """Price and open interest together: Long buildup, Short covering, Short buildup or Long unwinding."""
+    if price_chg is None or oi_chg is None or abs(oi_chg) < flat or not price_chg:
+        return None
+    if price_chg > 0:
+        return "Long buildup" if oi_chg > 0 else "Short covering"
+    return "Short buildup" if oi_chg > 0 else "Long unwinding"
+
+
+def high52(price: float, hi: float | None, near: float = NEAR_52W) -> dict | None:
+    """{"high", "new", "below"} when the price is at a new 52-week high or within `near`% under it, else None."""
+    if not hi or not price:
+        return None
+    if price >= hi:
+        return {"high": round(hi, 2), "new": True, "below": 0.0}
+    below = (1 - price / hi) * 100
+    return {"high": round(hi, 2), "new": False, "below": round(below, 2)} if below <= near else None
+
+
 def liq_note(liq: list) -> str:
     sw = [f"{lv['name']} swept {lv['swept']}" for lv in liq if lv.get("swept")]
     return " · ".join(sw) if sw else "Liquidity not swept"
@@ -343,7 +434,8 @@ def pct(a, b):
 
 
 def card(sym: str, bars5: list, price: float, prev: float | None, opn: float | None, adr: float | None,
-         sector: str = "", lot: int | None = None, day: str | None = None) -> dict:
+         sector: str = "", lot: int | None = None, day: str | None = None, hi52: float | None = None,
+         deliv: dict | None = None, oi: dict | None = None) -> dict:
     """One stock's (or future's) card from its finished 5-minute candles and live price. day: the day of the price
     (default: the last day of the candles)."""
     a = analyze(bars5)
@@ -354,6 +446,7 @@ def card(sym: str, bars5: list, price: float, prev: float | None, opn: float | N
     ev = a["events"][-1] if a["events"] else None
     a15 = analyze(resample(bars5, 15))
     vw = vwap(bars5)[-1] if bars5 else None
+    vp = volume_profile(tb)
     move = (price - opn) if (price and opn) else None
     return {"symbol": sym, "sector": sector, "lot": lot, "ltp": round(price, 2) if price else None,
             "chg": pct(price, prev), "chg_rs": round(price - prev, 2) if price and prev else None,
@@ -364,6 +457,8 @@ def card(sym: str, bars5: list, price: float, prev: float | None, opn: float | N
             "trend5": a["trend"], "trend15": a15["trend"], "support": s, "resist": r,
             "ob_note": zone_note(price, a["obs"], "OB", "break_i"), "fvg_note": zone_note(price, a["fvgs"], "FVG", "fill_i"),
             "liq_note": liq_note(liq), "near_ob": near_ob(price, a["obs"]) if price else False,
+            "ib_note": ib_note(price, liq), "vp": {k: vp[k] for k in ("poc", "val", "vah")} if vp else None,
+            "vp_note": vp_note(price, vp), "w52": high52(price, hi52), "deliv": deliv, "oi": oi,
             "vwap": vw, "above_vwap": (price > vw) if price and vw else None,
             "vols": [[round(b[5]), 1 if b[4] >= b[1] else -1] for b in tb[-VOL_BARS:]],
             "bars_to": bars5[-1][0][11:16] if bars5 else None}
@@ -450,47 +545,199 @@ def stock_bars(sym: str, now: datetime | None = None, days: int = DAYS_5M) -> li
     return closed(last_days([bars[t] for t in sorted(bars)], days), 5, now)
 
 
-def adr_map(syms, day: str) -> dict:
-    """{symbol: average daily high-low of the 50 daily candles before `day`}, from the scan's daily cache/,
-    worked out once a day."""
+def adr_map(syms, day: str) -> tuple[dict, dict]:
+    """({symbol: average daily high-low of the 50 daily candles before `day`}, {symbol: highest high of the 250
+    daily candles before `day`}), from the scan's daily cache/, worked out once a day."""
     old = _load(ADR_FILE) or {}
-    if old.get("date") == day and old.get("adr"):
-        return old["adr"]
+    if old.get("date") == day and old.get("adr") and "hi52" in old:
+        return old["adr"], old["hi52"]
     import chart_data as CD
-    out = {}
+    out, hi = {}, {}
     for s in syms:
         df = CD.daily_df(s)
         if df is None or not len(df):
             continue
-        d = df[df.index.strftime("%Y-%m-%d") < day].tail(ADR_DAYS)
+        before = df[df.index.strftime("%Y-%m-%d") < day]
+        d = before.tail(ADR_DAYS)
         if len(d) >= 10:
             out[s] = round(float((d["High"] - d["Low"]).mean()), 2)
+        if len(before) >= 200:
+            hi[s] = round(float(before.tail(HI_DAYS)["High"].max()), 2)
     if out:
-        _save(ADR_FILE, {"date": day, "adr": out})
+        _save(ADR_FILE, {"date": day, "adr": out, "hi52": hi})
+    return out, hi
+
+
+# ---------------------------------------------------------------- delivery % (NSE's end-of-day file)
+def parse_bhav(text: str) -> dict:
+    """{symbol: delivery %} of the EQ series from NSE's sec_bhavdata_full file."""
+    import csv
+    import io
+    out = {}
+    rd = csv.DictReader(io.StringIO(text), skipinitialspace=True)
+    for r in rd:
+        r = {(k or "").strip(): (v or "").strip() for k, v in r.items()}
+        if r.get("SERIES") != "EQ":
+            continue
+        try:
+            out[r["SYMBOL"]] = round(float(r["DELIV_PER"]), 2)
+        except (KeyError, ValueError):
+            continue
     return out
 
 
-def scrip_futures(scrip_file: Path = SCRIP_FILE, today: str | None = None) -> dict:
-    """{name: {"id", "seg", "expiry", "lot"}} of the front-month NIFTY, BANKNIFTY and SENSEX futures."""
+def delivery_info(store: dict, sym: str, day: str) -> dict | None:
+    """{"pct", "avg", "date", "high"}: the newest delivery % on or before `day`, its average over the 20 sessions
+    before it, and whether it is 1.5x that average or more."""
+    days = sorted(d for d in (store.get("days") or {}) if d <= day)
+    last = next((d for d in reversed(days) if sym in store["days"][d]), None)
+    if not last:
+        return None
+    p = store["days"][last][sym]
+    past = [store["days"][d][sym] for d in days if d < last and sym in store["days"][d]][-DELIV_DAYS:]
+    avg = round(sum(past) / len(past), 1) if len(past) >= 5 else None
+    return {"pct": p, "avg": avg, "date": last, "high": bool(avg and p >= DELIV_HIGH * avg)}
+
+
+def fetch_delivery(today: date | None = None, days: int = 40, get=None, say=print) -> int:
+    """Download NSE's sec_bhavdata_full for the weekdays of the last `days` that are not saved yet. Returns how many."""
+    import requests
+    today = today or date.today()
+    get = get or (lambda url: requests.get(url, headers=NSE_UA, timeout=20))
+    st = _load(DELIV_FILE) or {"days": {}, "none": []}
+    st.setdefault("days", {})
+    st.setdefault("none", [])
+    got = 0
+    for k in range(days, -1, -1):
+        d = today - timedelta(days=k)
+        ds = d.isoformat()
+        if d.weekday() >= 5 or ds in st["days"] or ds in st["none"]:
+            continue
+        try:
+            r = get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:%d%m%Y}.csv")
+        except Exception as e:
+            say(f" delivery {ds}: {str(e)[:80]}")
+            continue
+        if r.status_code == 200 and "DELIV_PER" in r.text[:400]:
+            m = parse_bhav(r.text)
+            if m:
+                st["days"][ds] = m
+                got += 1
+        elif r.status_code == 404 and d < today - timedelta(days=1):
+            st["none"].append(ds)                    # a holiday: not asked again
+        time.sleep(0.5)
+    keep = sorted(st["days"])[-(DELIV_DAYS + 10):]
+    st["days"] = {d: st["days"][d] for d in keep}
+    st["none"] = sorted(st["none"])[-60:]
+    _save(DELIV_FILE, st)
+    return got
+
+
+def futures_table(scrip_file: Path = SCRIP_FILE, cache: Path | None = None) -> dict:
+    """{"idx": {name: [rows]}, "stk": {symbol: [rows]}}, rows = (expiry, id, segment, lot), of the NIFTY, BANKNIFTY
+    and SENSEX futures and NSE stock futures in Dhan's scrip list (parsed once per file when cached)."""
     import pandas as pd
-    today = today or date.today().isoformat()
+    try:
+        key = [str(scrip_file), scrip_file.stat().st_mtime, scrip_file.stat().st_size]
+    except OSError:
+        return {}
+    c = _pkl(cache) if cache else None
+    if c and c.get("key") == key:
+        return c["table"]
     try:
         df = pd.read_csv(scrip_file, low_memory=False, usecols=lambda c: c in (
             "SEM_EXM_EXCH_ID", "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL", "SEM_SMST_SECURITY_ID",
             "SEM_EXPIRY_DATE", "SEM_LOT_UNITS"))
     except (OSError, ValueError):
         return {}
-    df = df[df.SEM_INSTRUMENT_NAME == "FUTIDX"]
+    df = df[df.SEM_INSTRUMENT_NAME.isin(["FUTIDX", "FUTSTK"])]
+    exp = pd.to_datetime(df.SEM_EXPIRY_DATE, errors="coerce").dt.strftime("%Y-%m-%d")
+    lots = df.SEM_LOT_UNITS if "SEM_LOT_UNITS" in df else [None] * len(df)
+    idx = dict(FUTS)
+    table = {"idx": {}, "stk": {}}
+    for ex, inst, sym, e, sid, lot in zip(df.SEM_EXM_EXCH_ID, df.SEM_INSTRUMENT_NAME, df.SEM_TRADING_SYMBOL.astype(str),
+                                          exp, df.SEM_SMST_SECURITY_ID, lots):
+        u = sym.split("-")[0]
+        if not isinstance(e, str):
+            continue
+        if inst == "FUTIDX" and idx.get(u) == ex:
+            part = table["idx"]
+        elif inst == "FUTSTK" and ex == "NSE":
+            part = table["stk"]
+        else:
+            continue
+        try:
+            part.setdefault(u, []).append((e, str(int(sid)), f"{ex}_FNO", int(lot) if lot == lot and lot else None))
+        except (TypeError, ValueError):
+            continue
+    if cache:
+        try:
+            cache.parent.mkdir(exist_ok=True)
+            cache.write_bytes(pickle.dumps({"key": key, "table": table}))
+        except OSError:
+            pass
+    return table
+
+
+def _front(rows, today: str):
+    rows = sorted(r for r in rows or [] if r[0] >= today)
+    return rows[0] if rows else None
+
+
+def scrip_futures(scrip_file: Path = SCRIP_FILE, today: str | None = None) -> dict:
+    """{name: {"id", "seg", "expiry", "lot"}} of the front-month NIFTY, BANKNIFTY and SENSEX futures."""
+    today = today or date.today().isoformat()
+    t = futures_table(scrip_file, FUT_FILE if scrip_file == SCRIP_FILE else None)
     out = {}
-    for name, exch in FUTS:
-        d = df[(df.SEM_EXM_EXCH_ID == exch) & (df.SEM_TRADING_SYMBOL.astype(str).str.split("-").str[0] == name)]
-        exp = pd.to_datetime(d.SEM_EXPIRY_DATE, errors="coerce").dt.strftime("%Y-%m-%d")
-        d = d.assign(_e=exp)
-        d = d[d._e >= today].sort_values("_e")
-        if len(d):
-            r = d.iloc[0]
-            out[name] = {"id": str(int(r.SEM_SMST_SECURITY_ID)), "seg": f"{exch}_FNO", "expiry": r._e,
-                         "lot": int(r.SEM_LOT_UNITS) if "SEM_LOT_UNITS" in d and not pd.isna(r.SEM_LOT_UNITS) else None}
+    for name, _ in FUTS:
+        r = _front((t.get("idx") or {}).get(name), today)
+        if r:
+            out[name] = {"id": r[1], "seg": r[2], "expiry": r[0], "lot": r[3]}
+    return out
+
+
+def stock_futures(scrip_file: Path = SCRIP_FILE, today: str | None = None) -> dict:
+    """{symbol: front-month stock future's security id} (NSE_FNO)."""
+    today = today or date.today().isoformat()
+    t = futures_table(scrip_file, FUT_FILE if scrip_file == SCRIP_FILE else None)
+    out = {}
+    for sym, rows in (t.get("stk") or {}).items():
+        r = _front(rows, today)
+        if r:
+            out[sym] = r[1]
+    return out
+
+
+def oi_changes(api, ids: dict, day: str, say=print) -> dict:
+    """{key: {"oi", "chg" (% since the first reading of the day), "label", "since"}} for {key: (segment, id)},
+    from one full market quote; the day's first reading is kept in reports/dash_oi.json. Price change for the
+    label: the contract's own % change from yesterday's close."""
+    if api is None or not ids:
+        return {}
+    nse = [i for seg, i in ids.values() if seg == "NSE_FNO"]
+    bse = [i for seg, i in ids.values() if seg == "BSE_FNO"]
+    q = {}
+    try:
+        for k in range(0, max(len(nse), 1), 1000):
+            q.update(api.oi_quotes(fno_ids=nse[k:k + 1000], bse_fno_ids=bse if k == 0 else ()))
+    except Exception as e:
+        say(f" OI quote: {str(e)[:80]}")
+        return {}
+    st = _load(OI_FILE) or {}
+    if st.get("date") != day:
+        st = {"date": day, "start": {}, "at": datetime.now().strftime("%H:%M")}
+    out = {}
+    for key, (seg, i) in ids.items():
+        v = q.get((seg, i)) or {}
+        oi = v.get("oi")
+        if not oi:
+            continue
+        st["start"].setdefault(key, oi)
+        base = st["start"][key]
+        chg = round((oi / base - 1) * 100, 2) if base else None
+        out[key] = {"oi": oi, "chg": chg, "since": st.get("at"),
+                    "label": oi_label(pct(v.get("ltp"), v.get("prev_close")), chg)}
+    _save(OI_FILE, st)
     return out
 
 
@@ -623,7 +870,8 @@ def build(now: datetime, api=None, fetch: bool = True, say=print, close: bool = 
     sector, lots = snap.get("sector") or {}, SL.fno_lots()
     day = snap.get("date") or now.date().isoformat()
     fno = [s for s in sector if s in lots and ltp.get(s)]
-    adr = adr_map(fno, day)
+    adr, hi52 = adr_map(fno, day)
+    deliv = _load(DELIV_FILE) or {}
     # who is on top right now (from the live prices alone), so their candles can be fetched fresh
     pre = []
     for s in fno:
@@ -639,6 +887,16 @@ def build(now: datetime, api=None, fetch: bool = True, say=print, close: bool = 
     live_day = day == now.date().isoformat() and not close
     if fetch and api is not None and live_day:
         fetched = refresh(api, top, ids, now.date(), say=say)
+    try:
+        fut_ids = scrip_futures(today=day)
+        stk_fut = stock_futures(today=day)
+    except Exception:
+        fut_ids, stk_fut = {}, {}
+    oi = {}
+    if api is not None and day == now.date().isoformat():
+        want = {s: ("NSE_FNO", stk_fut[s]) for s in fno if s in stk_fut}
+        want.update({f"FUT:{n}": (f["seg"], f["id"]) for n, f in fut_ids.items()})
+        oi = oi_changes(api, want, day, say=say)
     cards, odd, closes = [], [], {}
     for s in sector:
         if not ltp.get(s):
@@ -654,7 +912,8 @@ def build(now: datetime, api=None, fetch: bool = True, say=print, close: bool = 
             continue
         if not bars:
             continue
-        cards.append(card(s, bars, ltp[s], prev.get(s), opn.get(s), adr.get(s), sector.get(s, ""), lots.get(s), day))
+        cards.append(card(s, bars, ltp[s], prev.get(s), opn.get(s), adr.get(s), sector.get(s, ""), lots.get(s), day,
+                          hi52.get(s), delivery_info(deliv, s, day), oi.get(s)))
         cards[-1]["fresh"] = s in top
     rank(cards)
     cards.sort(key=lambda c: (-c["side"], c["rank"] or 9999))
@@ -662,10 +921,6 @@ def build(now: datetime, api=None, fetch: bool = True, say=print, close: bool = 
     secs = sorted(sl["now"].items(), key=lambda x: -x[1])
     # index futures
     futs = []
-    try:
-        fut_ids = scrip_futures(today=day)
-    except Exception:
-        fut_ids = {}
     q = {}
     if api is not None and fut_ids and live_day:
         try:
@@ -693,7 +948,8 @@ def build(now: datetime, api=None, fetch: bool = True, say=print, close: bool = 
             continue
         today_bars = [b for b in bars if b[0][:10] == bars[-1][0][:10]]
         x = card(name, last_days(bars, DAYS_5M), v["ltp"], v.get("prev_close"), v.get("open") or (today_bars[0][1] if today_bars else None), None)
-        x.update(name=f"{name} FUT", expiry=f["expiry"], fut=True, id=f["id"], seg=f["seg"], lot=f.get("lot"))
+        x.update(name=f"{name} FUT", expiry=f["expiry"], fut=True, id=f["id"], seg=f["seg"], lot=f.get("lot"),
+                 oi=oi.get(f"FUT:{name}"))
         futs.append(x)
     nb, ns = sum(c["side"] > 0 for c in cards), sum(c["side"] < 0 for c in cards)
     return {"ready": True, "v": 1, "time": snaps[-1]["t"], "built": now.strftime("%Y-%m-%d %H:%M:%S"), "date": day,
@@ -836,7 +1092,8 @@ def chart(sym: str, tf: str, mode: str = "confirmed", fut: bool = False, api=Non
                "touch": hm(g["touch_i"]), "fill": hm(g["fill_i"]), "bi": g["fill_i"]} for g in a["fvgs"]][-60:],
         events=[{"kind": e["kind"], "dir": e["dir"], "level": round(e["level"], 2), "from_i": e["from_i"], "i": e["i"]}
                 for e in a["events"]][-40:],
-        liq=liq, log=ev[-40:], last_close=round(bars[-1][4], 2), day=day)
+        liq=liq, log=ev[-40:], last_close=round(bars[-1][4], 2), day=day,
+        profile=volume_profile([b for b in bars if b[0][:10] == day]) if tf != "D" else None)
     try:
         spot = (info or {}).get("ltp") or bars[-1][4]
         out["options"] = atm_options(option_table(), sym, spot, today.isoformat())
@@ -852,6 +1109,11 @@ def window(now: datetime) -> bool:
 
 def main(argv: list) -> None:
     now = datetime.now()               # the server runs on IST
+    if argv[1:2] == ["delivery"]:
+        os.chdir(HERE)
+        n = fetch_delivery(say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"))
+        print(f"{datetime.now():%Y-%m-%d %H:%M} delivery: {n} new day(s)")
+        return
     close = "--close" in argv
     if not close and "--force" not in argv and not window(now):
         return

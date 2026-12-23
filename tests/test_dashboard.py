@@ -186,9 +186,11 @@ def _setup_files(tmp_path, monkeypatch):
     monkeypatch.setattr(DB, "STREAK_FILE", tmp_path / "streaks.json")
     monkeypatch.setattr(DB, "ADR_FILE", tmp_path / "adr.json")
     monkeypatch.setattr(DB, "SCRIP_FILE", tmp_path / "none.csv")
+    monkeypatch.setattr(DB, "DELIV_FILE", tmp_path / "deliv.json")
+    monkeypatch.setattr(DB, "OI_FILE", tmp_path / "oi.json")
     import stock_list as SL
     monkeypatch.setattr(SL, "fno_lots", lambda *a, **k: {"UP": 100, "DN": 200, "ODD": 50})
-    (tmp_path / "adr.json").write_text(json.dumps({"date": "2026-12-23", "adr": {"UP": 4.0, "DN": 2.0}}))
+    (tmp_path / "adr.json").write_text(json.dumps({"date": "2026-12-23", "adr": {"UP": 4.0, "DN": 2.0}, "hi52": {"UP": 106.0}}))
     for sym, closes in (("UP", [100, 101, 102, 103, 105, 104, 103, 102, 101, 103, 106]),
                         ("DN", [100, 99, 98, 97, 96, 95, 96, 95, 94, 93, 92]), ("ODD", [10] * 11)):
         b = mk(closes)
@@ -210,6 +212,8 @@ def test_build_end_to_end_without_dhan(tmp_path, monkeypatch):
     assert up["symbol"] == "UP" and up["side"] == 1 and up["rank"] == 1 and up["score"] == 99
     assert up["disp"] == 1.62 and up["chg"] == 7.58 and up["tag"]["kind"] == "BOS" and up["tag"]["t"] == "10:05"
     assert dn["symbol"] == "DN" and dn["side"] == -1 and dn["lot"] == 200
+    assert up["w52"] == {"high": 106.0, "new": True, "below": 0.0} and dn["w52"] is None
+    assert up["vp"] and up["vp_note"].startswith("Above value area")
     assert d["lead"] is None                  # Auto has 2 usable stocks (ODD left out), a sector needs 3
 
 
@@ -255,3 +259,105 @@ def test_website_starts_the_last_session_board_once(tmp_path, monkeypatch):
     assert len(started) == 1                       # lock: not started twice
     files["dashboard.json"]["built"] = "2026-12-23 15:45:00"
     assert c.get("/api/dash").get_json()["building"] is False
+
+
+def test_fvg_needs_a_big_middle_candle_and_a_real_gap():
+    base = [(f"2026-12-23 09:{15 + i:02d}", 100, 101, 99, 100, 1) for i in range(20)]       # range 2
+    big = base + [("2026-12-23 09:40", 100, 101, 99.5, 100.9, 1), ("2026-12-23 09:41", 101, 104.2, 100.9, 104, 1),
+                  ("2026-12-23 09:42", 104, 105, 101.8, 104.5, 1)]                          # middle 3.3, gap 0.8
+    assert [(g["bot"], g["top"]) for g in DB.analyze(big)["fvgs"]] == [(101, 101.8)]
+    small_gap = big[:-1] + [("2026-12-23 09:42", 104, 105, 101.4, 104.5, 1)]                # gap 0.4 < 0.3 x 2.0
+    assert DB.analyze(small_gap)["fvgs"] == []
+    small_mid = big[:-2] + [("2026-12-23 09:41", 101, 102.5, 100.9, 102.4, 1), ("2026-12-23 09:42", 102.4, 103, 101.8, 102.5, 1)]
+    assert DB.analyze(small_mid)["fvgs"] == []                                              # middle 1.6 < 1.5 x 2.0
+
+
+def test_first_hour_range_and_note():
+    t = [(f"2026-12-23 {9 + (15 + 5 * i) // 60:02d}:{(15 + 5 * i) % 60:02d}", 100, 102 if i == 3 else 101, 98 if i == 5 else 99, 100, 1)
+         for i in range(14)]                                                                # 09:15 .. 10:20
+    liq = {lv["name"]: lv for lv in DB.liquidity(t)}
+    assert liq["1st hour high"]["p"] == 102 and liq["1st hour low"]["p"] == 98
+    assert DB.ib_note(103, list(liq.values())) == "Above 1st hour high"
+    assert DB.ib_note(100, list(liq.values())) == "Inside 1st hour range"
+    assert DB.ib_note(100, DB.liquidity(t[:12])) is None                                    # 10:10: hour not over
+
+
+def test_volume_profile_poc_and_value_area():
+    bars = [("2026-12-23 09:15", 100, 110, 100, 105, 100)] + [("2026-12-23 09:20", 104, 105, 104, 104.5, 900)]
+    vp = DB.volume_profile(bars, bins=10)
+    assert vp["poc"] == 104.5 and vp["val"] <= 104 and vp["vah"] >= 105
+    assert DB.vp_note(108, vp).startswith("Above value area") and DB.vp_note(104.5, vp).startswith("Inside")
+    assert DB.volume_profile([]) is None
+
+
+def test_oi_labels():
+    assert DB.oi_label(1.2, 3) == "Long buildup" and DB.oi_label(1.2, -3) == "Short covering"
+    assert DB.oi_label(-1, 3) == "Short buildup" and DB.oi_label(-1, -3) == "Long unwinding"
+    assert DB.oi_label(1, 0.2) is None and DB.oi_label(None, 3) is None
+
+
+def test_high52():
+    assert DB.high52(101, 100)["new"] and DB.high52(99, 100) == {"high": 100, "new": False, "below": 1.0}
+    assert DB.high52(97, 100) is None
+
+
+BHAV = """SYMBOL, SERIES, DATE1, PREV_CLOSE, TTL_TRD_QNTY, DELIV_QTY, DELIV_PER
+SRF, EQ, 22-Dec-2026, 2500, 1000, 600, 60.00
+SRF, BE, 22-Dec-2026, 2500, 10, -, -
+TCS, EQ, 22-Dec-2026, 4000, 1000, 400, 40.00
+"""
+
+
+def test_delivery_parse_fetch_and_average(tmp_path, monkeypatch):
+    monkeypatch.setattr(DB, "DELIV_FILE", tmp_path / "d.json")
+    monkeypatch.setattr(DB.time, "sleep", lambda s: None)
+    assert DB.parse_bhav(BHAV) == {"SRF": 60.0, "TCS": 40.0}
+
+    class R:
+        def __init__(self, code, text=""):
+            self.status_code, self.text = code, text
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        if "22122026" in url:
+            return R(200, BHAV)
+        if "25122026" in url:
+            return R(404)
+        return R(200, BHAV.replace("60.00", "30.00"))
+    from datetime import date
+    n = DB.fetch_delivery(date(2026, 12, 28), days=30, get=get, say=lambda m: None)
+    st = json.loads((tmp_path / "d.json").read_text())
+    assert "2026-12-25" in st["none"] and "2026-12-26" not in st["days"]       # holiday kept, weekend never asked
+    assert n == len(st["days"]) and st["days"]["2026-12-22"]["SRF"] == 60.0
+    info = DB.delivery_info(st, "SRF", "2026-12-22")
+    assert info == {"pct": 60.0, "avg": 30.0, "date": "2026-12-22", "high": True}
+    before = len(calls)
+    DB.fetch_delivery(date(2026, 12, 28), days=30, get=get, say=lambda m: None)
+    assert len(calls) - before == 0                                         # nothing asked twice
+
+
+def test_oi_changes_since_first_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(DB, "OI_FILE", tmp_path / "oi.json")
+
+    class Api:
+        oi = 1000.0
+
+        def oi_quotes(self, fno_ids=(), bse_fno_ids=()):
+            return {("NSE_FNO", "7"): {"ltp": 101, "prev_close": 100, "oi": self.oi}}
+    api = Api()
+    first = DB.oi_changes(api, {"SRF": ("NSE_FNO", "7")}, "2026-12-23", say=lambda m: None)
+    assert first["SRF"]["chg"] == 0 and first["SRF"]["label"] is None
+    api.oi = 1100.0
+    later = DB.oi_changes(api, {"SRF": ("NSE_FNO", "7")}, "2026-12-23", say=lambda m: None)
+    assert later["SRF"]["chg"] == 10.0 and later["SRF"]["label"] == "Long buildup"
+
+
+def test_stock_futures_front_month(tmp_path):
+    f = tmp_path / "scrip.csv"
+    pd.DataFrame({"SEM_EXM_EXCH_ID": ["NSE", "NSE", "NSE"], "SEM_INSTRUMENT_NAME": ["FUTSTK", "FUTSTK", "OPTSTK"],
+                  "SEM_TRADING_SYMBOL": ["SRF-Jan2027-FUT", "SRF-Dec2026-FUT", "SRF-Dec2026-2500-CE"],
+                  "SEM_SMST_SECURITY_ID": [9, 8, 7], "SEM_EXPIRY_DATE": ["2027-01-28", "2026-12-29", "2026-12-29"],
+                  "SEM_LOT_UNITS": [200, 200, 200]}).to_csv(f, index=False)
+    assert DB.stock_futures(f, "2026-12-23") == {"SRF": "8"}
+    assert DB.stock_futures(f, "2026-12-30") == {"SRF": "9"}

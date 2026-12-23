@@ -20,6 +20,7 @@ export PYTHONIOENCODING=utf-8
   ./venv/bin/python stock_list.py streaks
   ./venv/bin/python stock_list.py frames --force
   echo "---- dashboard: aaj na bajar nu board (bajar bandh hoy tyare dekhay) ----"
+  ./venv/bin/python dashboard.py delivery
   ./venv/bin/python dashboard.py --close
   echo "---- swing backtest (athvadiye ek vaar) ----"
   ./venv/bin/python swing_backtest.py --if-stale
