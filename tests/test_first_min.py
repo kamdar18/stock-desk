@@ -135,9 +135,10 @@ def test_check_waits_for_916_prices_and_no_signal_note():
                   snapfile(t="2026-12-23 09:15:30"), LOTS, {}, say=lambda m: None)
     assert st["pick"] is None and "9:16" in st["note"]
     st = FM.new_day(None, DAY)
-    stock = [["09:15", 2500, 2525, 2495, 2510]] + [[f"09:{m}", 2510, 2512, 2505, 2508] for m in range(16, 46)]
+    stock = [["09:15", 2500, 2525, 2495, 2510]] + [[f"09:{m}", 2510, 2512, 2505, 2508] for m in range(16, 30)]
+    stock += [["09:30", 2508, 2509, 2480, 2482]]                 # under the 9:15 low, but after 9:30
     st = run(st, datetime(2026, 12, 23, 9, 46, 0), api, stock)
-    assert st["signal"] is None and st["opt"] is None and st["note"] == "no signal by 9:45"
+    assert st["signal"] is None and st["opt"] is None and st["note"] == "no signal by 9:30"
 
 
 def test_live_stock_sl_and_eod():
@@ -224,3 +225,16 @@ def test_late_saved_916_prices_are_not_used():
     sf["snaps"], sf["open"] = [], {"SRF": 2530.0}
     sf["s916"] = {"t": "2026-12-23 12:15:04", "ltp": {"SRF": 2500.0}, "prev": {"SRF": 2584.0}}
     assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 12, 20))["source"] == "open"
+
+
+def test_pick_is_the_stock_lists_declines_no1():
+    sf = snapfile()
+    sf["prev"]["BOSCHLTD"], sf["sector"]["BOSCHLTD"], sf["ids"]["555"] = 54800.0, "Auto", "BOSCHLTD"
+    sf["snaps"][1]["ltp"]["BOSCHLTD"] = 3100.0
+    lots = dict(LOTS, BOSCHLTD=500)
+    board = FM.list_losers(FM.pick_snap(sf, DAY), sf, lots)
+    view = SL.build_view(sf, None, lots=lots, fno=True)                 # what the Stock list tab shows
+    assert [r["symbol"] for r in board] == [r["symbol"] for r in view["dec"]][:len(board)]
+    st = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 9, 16, 10), sf, lots, {},
+                  say=lambda m: None, stock_candles=lambda sid: [], opt_candles=lambda sid: [])
+    assert st["pick"]["symbol"] == "SRF" and st["pick"]["list_no1"] == "BOSCHLTD"
