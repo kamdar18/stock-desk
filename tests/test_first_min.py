@@ -156,3 +156,57 @@ def test_build_view_shows_put_on_fno_rows():
     v = SL.build_view(sf, None, lots=LOTS, puts={"SRF": [2500.0, "2026-12-29", 34.7]})
     rows = {r["symbol"]: r for r in v["dec"]}
     assert rows["SRF"]["pe"] == [2500.0, "2026-12-29", 34.7] and rows["INFY"]["pe"] is None and v["puts"]
+
+
+def test_odd_move_left_out_like_a_split():
+    snap = {"ltp": {"BOSCHLTD": 3100.0, "SRF": 2506.0}, "prev": {"BOSCHLTD": 54800.0, "SRF": 2584.0}}
+    lots = {"BOSCHLTD": 500, "SRF": 200}
+    assert [r["symbol"] for r in FM.rank_losers(snap, lots)] == ["SRF"]
+    assert FM.odd_moves(snap, lots) == ["BOSCHLTD -94.3%"]
+
+
+def test_pick_prices_916_kept_then_open_fallback():
+    sf = snapfile()
+    sf["snaps"] = [{"t": "2026-12-23 11:25:00", "ltp": {"SRF": 2500.0}}]          # only late prices left
+    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 9, 17)) is None          # wait for 9:16 prices
+    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25)) is None         # no open prices either
+    sf["open"] = {"SRF": 2530.0}
+    ps = FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25))
+    assert ps["source"] == "open" and ps["ltp"] == {"SRF": 2530.0}
+    sf["s916"] = {"t": "2026-12-23 09:16:03", "ltp": {"SRF": 2506.0}, "prev": {"SRF": 2584.0}}
+    ps = FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25))
+    assert ps["source"] == "9:16" and ps["t"].endswith("09:16:03")
+
+
+def test_stock_list_keeps_the_916_prices():
+    f = None
+    for hm in ("09:15:05", "09:16:04", "09:17:04"):
+        now = datetime.fromisoformat(f"{DAY} {hm}")
+        f = SL.add_snapshot(f, {"SRF": {"ltp": 2506.0 + now.minute, "prev_close": 2584.0, "open": 2560.0}}, {}, now)
+    assert f["s916"]["t"].endswith("09:16:04") and f["s916"]["ltp"] == {"SRF": 2522.0} and f["s916"]["prev"] == {"SRF": 2584.0}
+
+
+def test_fair_price_when_last_trade_is_old():
+    assert FM.fair({"bid": 183.85, "ask": 499.0, "ltp": 15533.45}) == (341.43, True)
+    assert FM.fair({"bid": 34.6, "ask": 34.7, "ltp": 34.65}) == (34.65, False)
+    assert FM.fair({"bid": 0, "ask": 0, "ltp": 12.0}) == (12.0, False)
+
+
+def test_late_start_entry_from_put_candle_open():
+    api = FakeApi(spot=2520.0)
+    st = FM.new_day(None, DAY)
+    stock = [["09:15", 2500, 2525, 2495, 2510], ["09:16", 2510, 2512, 2502, 2505], ["09:17", 2505, 2506, 2488, 2490]]
+    stock += [[f"{9 + m // 60:02d}:{m % 60:02d}", 2490, 2495, 2485, 2490] for m in range(18, 60)]
+    opt = [["09:17", 33.0, 34, 32, 33.5], ["09:18", 34.0, 36, 33.5, 35.0], ["09:19", 35, 36, 34, 35.5]]
+    st = run(st, datetime(2026, 12, 23, 10, 0, 5), api, stock, opt)
+    o = st["opt"]
+    assert st["signal"]["candle"] == "09:17" and o["strike"] == 2500.0               # strike nearest 2490, not 2520 now
+    assert o["entry"] == 34.0 and o["entry_time"] == "09:18" and o["entry_how"].startswith("1-min open")
+
+
+def test_late_start_without_put_candles_shows_no_entry():
+    st = FM.new_day(None, DAY)
+    stock = [["09:15", 2500, 2525, 2495, 2510], ["09:16", 2510, 2512, 2502, 2505], ["09:17", 2505, 2506, 2488, 2490]]
+    st = run(st, datetime(2026, 12, 23, 11, 26, 5), FakeApi(bid=183.85, ask=499.0, ltp=15533.45), stock, [])
+    assert st["signal"]["candle"] == "09:17" and st["opt"] is None and st["result"] is None and "09:17" in st["note"]
+    assert st["live"]["price"] == 341.43 and st["live"]["stale"] is True
