@@ -449,7 +449,28 @@ def api_stocklist():
     return SL.build_view(load_json("stock_list_snaps.json"), load_json("stock_list_streaks.json"),
                          request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top,
                          frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table",
-                         lots=SL.fno_lots(), fno=request.args.get("fno") == "1")
+                         lots=SL.fno_lots(), fno=request.args.get("fno") == "1", puts=_list_puts())
+
+
+def _list_puts():
+    """ATM put per F&O stock (first_min.py), only when saved today."""
+    st = load_json("first_min.json") or {}
+    return (st.get("puts") or {}) if st.get("date") == datetime.now().strftime("%Y-%m-%d") else {}
+
+
+@app.get("/api/firstmin")
+def api_firstmin():
+    """1min tab: today's 9:15 top loser, first candle, signal, ATM put and its 1-minute candles (first_min.py
+    saves them every minute in market hours). No Dhan call here."""
+    st = load_json("first_min.json") or {}
+    today = datetime.now().strftime("%Y-%m-%d")
+    out = {k: v for k, v in st.items() if k not in ("puts", "history")}
+    out.update(today=today, ready=st.get("date") == today, open=market_open(),
+               history=list(reversed(st.get("history") or []))[:30])
+    if not out["ready"]:
+        for k in ("pick", "first", "signal", "opt", "live", "result", "candles", "opt_candles", "ticks", "note"):
+            out[k] = None
+    return out
 
 
 @app.get("/api/chart")
@@ -698,7 +719,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#optsector" data-t="optsector">Sector top 3 paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#firstmin" data-t="firstmin">1min</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#optsector" data-t="optsector">Sector top 3 paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -876,6 +897,15 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 
 <div class="tab" id="tab-shortpaper">
 {{ shortpaper|safe }}
+</div>
+
+<div class="tab" id="tab-firstmin">
+<div class="sh"><h2>1min · 9:15 top loser</h2><p>Your rule on one screen: No. 1 F&amp;O loser at 9:16, its first 1-minute candle, the ATM put with ₹1,000 profit and loss prices, and the put's 1-minute chart. Display only: no order is placed, you buy and sell in Dhan</p></div>
+<div id="fmBody"><div class="empty">Loading…</div></div>
+<div class="slctl" style="margin-top:10px"><div class="seg" id="fmWhich"><button type="button" data-w="put" class="on">ATM put chart</button><button type="button" data-w="stock">Stock chart</button></div><span class="mut" id="fmTime" style="font-size:12px"></span></div>
+<div id="fmBox" style="height:380px;border:1px solid var(--line);border-radius:12px;margin:10px 0;overflow:hidden;display:none"></div>
+<div id="fmMsg" class="mut" style="font-size:13px"></div>
+<div id="fmHist"></div>
 </div>
 
 <div class="tab" id="tab-replay">
@@ -1227,13 +1257,14 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function panel(r){return '<div class="sltf">'+TFS.map(function(n,i){var x=(r.t||[])[i];return '<span class="'+(x>0?'g':x<0?'r':'')+'">'+n+' '+(x>0?'▲':x<0?'▼':'–')+'</span>'}).join('')+'</div>'}
   function vol(v){if(v==null)return '–';return v>=1e7?(v/1e7).toFixed(1)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(0)+'K':String(v)}
   function sub(r){var p=[];if(r.streak)p.push('<span class="k">1D</span>'+chip(r.streak));if(r.s15)p.push('<span class="k">15m</span>'+chip(r.s15,'15-minute'));
-    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');return p.length?'<div class="slsub">'+p.join(' ')+'</div>':''}
+    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');if(r.pe&&r.chg<0)p.push(pe(r));return p.length?'<div class="slsub">'+p.join(' ')+'</div>':''}
   function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
   function rows(list,pos){
     if(!list.length)return '<div class="slnone">None</div>';
     return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+fno(r)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r):'')+'</div>'}).join('');
   }
   function fno(r){return r.lot?' <span class="fno" title="Has stock options (F&amp;O) on NSE · lot size '+r.lot+'">F&amp;O '+r.lot+'</span>':''}
+  function pe(r){var p=r.pe;if(!p)return '';return '<span class="k">ATM</span><span class="fno" title="Nearest-expiry put nearest the stock price ('+esc(p[1])+')">'+(+p[0]).toString()+' PE'+(p[2]!=null?' ₹'+(+p[2]).toFixed(2):'')+'</span>'}
   var COLS=[['symbol','Symbol'],['lot','F&O lot'],['ltp','Close'],['chg','% chg'],['vol','Volume'],['rvol','RVOL'],['streak','1D streak'],['s15','15m streak'],['up','Trend']];
   function table(list){
     if(!list.length)return '<div class="slnone">None</div>';
@@ -1291,6 +1322,90 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   window.addEventListener('hashchange',function(){if(location.hash==='#stocks')load()});
   document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});
   setTimeout(load,50);
+})();
+(function(){
+  var tab=document.getElementById('tab-firstmin'); if(!tab)return;
+  var body=document.getElementById('fmBody'), box=document.getElementById('fmBox'), msg=document.getElementById('fmMsg'), hist=document.getElementById('fmHist'), tm=document.getElementById('fmTime');
+  var which='put', chart=null, series=null, lines=[], last=null, timer=null, libLoading=false, drawnKey='';
+  function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+  function inr(x){return x==null?'–':(x<0?'-':'')+'₹'+Math.abs(Math.round(x)).toLocaleString('en-IN')}
+  function px(x){return x==null?'–':(+x).toFixed(2)}
+  function dmy(d){if(!d)return '';var m=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];return d.slice(8,10)+' '+m[+d.slice(5,7)-1]}
+  var WHY={TARGET:'+₹1,000 profit price hit',SL:'₹1,000 loss price hit',SL_STOCK:'stock went above the 9:15 candle high',EOD:'neither by 15:15'};
+  function lib(cb){
+    if(window.LightweightCharts)return cb();
+    if(libLoading)return setTimeout(function(){lib(cb)},200);
+    libLoading=true; var sc=document.createElement('script');
+    sc.src='https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js';
+    sc.onload=function(){libLoading=false;cb()}; sc.onerror=function(){libLoading=false;msg.textContent='The chart library could not load (it comes from unpkg.com).'};
+    document.head.appendChild(sc);
+  }
+  function ts(day,hm){return Math.floor(Date.UTC(+day.slice(0,4),+day.slice(5,7)-1,+day.slice(8,10),+hm.slice(0,2),+hm.slice(3,5))/1000)}
+  function draw(j){
+    var put=which==='put', c=put?(j.opt_candles||[]):(j.candles||[]), day=j.date;
+    if(!c.length&&put&&(j.ticks||[]).length)c=j.ticks.map(function(t){return [t[0],t[1],t[1],t[1],t[1]]});
+    if(!c.length){box.style.display='none';msg.textContent=j.pick?(put?'The put’s 1-minute candles appear once the put is known (after 9:16).':'The stock’s 1-minute candles appear after 9:16.'):'';return}
+    msg.textContent=''; box.style.display='';
+    lib(function(){
+      var key=which+'|'+day;
+      if(chart&&drawnKey!==key){chart.remove();chart=null;lines=[]}
+      if(!chart){chart=LightweightCharts.createChart(box,{autoSize:true,layout:{background:{color:'transparent'},textColor:'#cbd5e1'},
+        grid:{vertLines:{color:'#1e293b'},horzLines:{color:'#1e293b'}},rightPriceScale:{borderColor:'#334155'},timeScale:{borderColor:'#334155',timeVisible:true,secondsVisible:false}});
+        series=chart.addCandlestickSeries({upColor:'#22c55e',downColor:'#f43f5e',borderVisible:false,wickUpColor:'#22c55e',wickDownColor:'#f43f5e'});drawnKey=key}
+      series.setData(c.map(function(x){return {time:ts(day,x[0]),open:x[1],high:x[2],low:x[3],close:x[4]}}));
+      lines.forEach(function(l){series.removePriceLine(l)});lines=[];
+      var add=function(p,col,title,style){if(p!=null)lines.push(series.createPriceLine({price:+p,color:col,lineWidth:1,lineStyle:style,axisLabelVisible:true,title:title}))};
+      var o=j.opt, f=j.first, m=[];
+      if(put&&o){add(o.entry,'#93c5fd','Entry',0);add(o.target,'#22c55e','+₹1,000',2);add(o.loss,'#f43f5e','-₹1,000',2)}
+      if(!put&&f){add(f.high,'#f43f5e','SL: 9:15 high',2);add(f.low,'#f59e0b','9:15 low',1)}
+      if(j.signal){m.push({time:ts(day,j.signal.candle),position:'aboveBar',color:'#f59e0b',shape:'arrowDown',text:'Signal'})}
+      if(put&&o){m.push({time:ts(day,o.entry_time),position:'belowBar',color:'#93c5fd',shape:'arrowUp',text:'Entry'})}
+      if(j.result){m.push({time:ts(day,j.result.time),position:'aboveBar',color:j.result.pnl>=0?'#22c55e':'#f43f5e',shape:'circle',text:j.result.status})}
+      m.sort(function(a,b){return a.time-b.time}); series.setMarkers(m);
+    });
+  }
+  function paint(j){
+    last=j;
+    var p=j.pick, f=j.first, s=j.signal, o=j.opt, lv=j.live, r=j.result, h='';
+    var rule=j.rule||{until:585,below:'low'}, until=Math.floor(rule.until/60)+':'+('0'+rule.until%60).slice(-2);
+    tm.textContent=lv&&lv.at?'Put price at '+lv.at+(j.open?' · updates every minute':' · market closed'):'';
+    if(!j.ready||!p){
+      h='<div class="empty">'+(j.ready&&j.note?esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'. ':'')+'The pick is made from the Stock list prices at 9:16 on a market day (No. 1 F&amp;O loser from yesterday’s close). This tab fills in by itself from then on.</div>';
+    }else{
+      h+='<div class="slspot" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">';
+      h+='<div><span class="mut">No. 1 F&amp;O loser at '+esc(p.at)+'</span><br><b style="font-size:18px">'+esc(p.symbol)+'</b> <span class="neg num">'+p.chg.toFixed(2)+'%</span> <span class="fno">lot '+p.lot+'</span>'+
+        '<div class="dim" style="font-size:11.5px;margin-top:3px">Next: '+(p.top||[]).slice(1).map(function(x){return esc(x.symbol)+' '+x.chg.toFixed(2)+'%'}).join(' · ')+'</div></div>';
+      h+='<div><span class="mut">9:15 first 1-min candle</span><br>'+(f?'O '+px(f.open)+' · H <b>'+px(f.high)+'</b> · L '+px(f.low)+' · C '+px(f.close)+' <span class="'+(f.red?'neg':'pos')+'">'+(f.red?'red':'green')+'</span>':'<span class="dim">Waiting for the candle from Dhan</span>')+'</div>';
+      h+='<div><span class="mut">Signal</span><br>'+(s?'<b class="neg">'+esc(s.why)+'</b>':j.note?'<span class="dim">'+esc(j.note)+'</span>':f?'<span class="dim">Not yet: watching for a 1-min close under the 9:15 '+esc(rule.below)+' ('+px(rule.below==='low'?f.low:f.open)+') until '+until+'</span>':'<span class="dim">–</span>')+'</div>';
+      h+='</div>';
+      var k=o?o.strike:(lv&&lv.strike), exp=o?o.expiry:(lv&&lv.expiry);
+      if(k!=null){
+        h+='<div class="tbl" style="margin:10px 0"><table><thead><tr><th>ATM put'+(o?'':' (now, not fixed yet)')+'</th><th class="r">Lot</th><th class="r">Live LTP · bid / ask</th><th class="r">Entry</th><th class="r">+₹1,000 at</th><th class="r">-₹1,000 at</th><th class="r">Stock SL (9:15 high)</th><th class="r">P&amp;L</th></tr></thead><tbody><tr>'+
+          '<td><b>'+esc(p.symbol)+' '+esc(dmy(exp))+' '+(+k)+' PE</b>'+(lv&&lv.spot?'<span class="sub dim">stock '+px(lv.spot)+'</span>':'')+'</td><td class="r num">'+p.lot+'</td>'+
+          '<td class="r num">'+(lv?'<b>'+px(lv.ltp)+'</b><span class="sub dim">'+px(lv.bid)+' / '+px(lv.ask)+'</span>':'–')+'</td>'+
+          '<td class="r num">'+(o?px(o.entry)+'<span class="sub dim">'+esc(o.entry_time)+' ask</span>':'–')+'</td><td class="r num pos">'+(o?px(o.target):'–')+'</td><td class="r num neg">'+(o?px(o.loss):'–')+'</td>'+
+          '<td class="r num neg">'+(f?px(f.high):'–')+'</td><td class="r num '+(lv&&lv.pnl>=0?'pos':'neg')+'">'+(lv&&lv.pnl!=null?inr(lv.pnl):'–')+'</td></tr></tbody></table></div>';
+      }
+      if(r)h+='<div class="why" style="margin:0 0 8px"><b class="'+(r.pnl>=0?'pos':'neg')+'">'+esc(r.status)+' at '+esc(r.time)+'</b>: '+esc(WHY[r.status]||'')+', put '+px(r.price)+', '+inr(r.pnl)+' for 1 lot before charges. You sell in Dhan; this only shows where the rule’s levels were.</div>';
+      h+='<p class="dim" style="font-size:12px">Rule: No. 1 F&amp;O loser from yesterday’s close at 9:16. Signal when the 9:15 candle closes red, else on the first 1-min close under the 9:15 '+esc(rule.below)+' until '+until+'. Put: nearest expiry, strike nearest the stock at the signal, entry at the ask then. SL: ₹1,000 loss or the stock above the 9:15 high. Out at ₹1,000 profit. One trade a day. Display only.</p>';
+    }
+    body.innerHTML=h;
+    draw(j);
+    var hs=j.history||[];
+    hist.innerHTML=hs.length?'<details class="hist" style="margin-top:6px"><summary>Earlier days ('+hs.length+')</summary><div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th>Signal</th><th>Put</th><th class="r">Entry</th><th>Result</th><th class="r">P&amp;L</th></tr></thead><tbody>'+
+      hs.map(function(x){return '<tr><td class="num mut">'+esc(x.date)+'</td><td><b>'+esc(x.symbol||'–')+'</b> '+(x.chg!=null?'<span class="neg">'+x.chg.toFixed(2)+'%</span>':'')+'</td><td>'+esc(x.signal||'none')+'</td><td>'+(x.strike!=null?esc(dmy(x.expiry))+' '+(+x.strike)+' PE':'–')+'</td><td class="r num">'+px(x.entry)+'</td><td>'+esc(x.status||'–')+(x.exit_time?' '+esc(x.exit_time):'')+'</td><td class="r num '+((x.pnl||0)>=0?'pos':'neg')+'">'+(x.pnl!=null?inr(x.pnl):'–')+'</td></tr>'}).join('')+'</tbody></table></div></details>':'';
+  }
+  function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
+  function load(){
+    if(!tab.classList.contains('on')||document.hidden){later(60000);return}
+    fetch('/api/firstmin',{credentials:'same-origin'}).then(function(r){if(r.status===401)throw 'auth';return r.json()}).then(function(j){paint(j);later(j.open?20000:300000)}).catch(function(e){
+      body.innerHTML='<div class="empty">'+(e==='auth'?'Signed out. Reload the page.':'Could not load the 1min tab. Trying again.')+'</div>';if(e!=='auth')later(30000)});
+  }
+  [].forEach.call(document.querySelectorAll('#fmWhich button'),function(b){b.onclick=function(){which=b.dataset.w;
+    [].forEach.call(document.querySelectorAll('#fmWhich button'),function(x){x.classList.toggle('on',x===b)});if(last)draw(last)}});
+  window.addEventListener('hashchange',function(){if(location.hash==='#firstmin')setTimeout(load,30)});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});
+  if(location.hash==='#firstmin')setTimeout(load,50);
 })();
 (function(){
   var tab=document.getElementById('tab-chart'); if(!tab)return;
