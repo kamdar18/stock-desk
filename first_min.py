@@ -116,7 +116,7 @@ def pick_snap(snapfile: dict, day: str, now: datetime | None = None) -> dict | N
     if sf.get("date") != day:
         return None
     s9 = sf.get("s916")
-    if s9 and s9.get("ltp"):
+    if s9 and s9.get("ltp") and "09:16" <= str(s9.get("t", ""))[11:16] <= "09:20":
         return {"t": s9["t"], "ltp": s9["ltp"], "prev": s9.get("prev") or sf.get("prev") or {}, "source": "9:16"}
     for s in sf.get("snaps") or []:
         if s["t"][:10] == day and "09:16" <= s["t"][11:16] <= "09:20":
