@@ -1,0 +1,845 @@
+"""Dashboard tab (Hardik, 23 Dec 2026): a live market board for the F&O stocks, with price structure on each card.
+
+He sent a reel of another trader's live board and asked for StockDesk's own version. Everything here is built from
+Dhan's candles and live quotes that StockDesk already reads. Display only: no order is ever placed.
+
+What the board shows (worked out every minute in market hours by run_dash.sh, file reports/dashboard.json):
+  Index futures row: NIFTY, BANKNIFTY and SENSEX front-month futures (nearest expiry), live price, % from
+     yesterday's close, today's 5-minute volume bars, last structure break, order block / FVG / liquidity notes.
+  Rank: every F&O stock's move since today's open, divided by its normal daily range (average high-low of the last
+     50 daily candles). An opening gap does not count. Up since open = bullish side, down = bearish side.
+     Score 1-99 = how far up the stock is on its own side (99 = moved most). "#2 of 110" = its place on that side.
+     Moves over 20% from yesterday's close (split, bonus, wrong close) are left out, as on the 1min tab.
+  Sectors: median % change from yesterday's close of each Nifty 500 industry, now and through the day (5-minute
+     closes); the best one is the leading sector, the worst the lagging one.
+  Cards: % change, price, score, last BOS / CHoCH on 5-minute candles, support 1/2 and resistance 1/2, notes on the
+     nearest order block, fair value gap and liquidity, and today's 5-minute volume bars.
+
+Rules (StockDesk's own, written for this tab; every timeframe is worked out on its own candles):
+  Swing high: a candle whose high is above the highs of the 3 candles before and the 3 after (swing low: mirror).
+     It counts only once those 3 later candles have closed.
+  BOS (break of structure): a candle CLOSES above the last swing high (or below the last swing low). A wick is not
+     enough. Each swing can be broken once. CHoCH (change of character): a break against the direction of the
+     previous break.
+  Order block, Confirmed (the default): when a close breaks a swing, the last candle of the other colour between
+     that swing and the breaking candle (its high to its low); if there is none, the candle with the lowest low
+     (upward break) or highest high (downward break) there.
+  Order block, Instant: also a red candle followed at once by a candle closing above its high (green: below its low).
+  No candle 2x or more the average range of the 20 candles before it is used as an order block.
+  Tested = price comes back into the block; broken = a candle closes beyond its far side. Valid = not broken.
+  FVG (fair value gap): 3 candles in one session where the 3rd does not overlap the 1st (up: 3rd low above the
+     1st high). Touched = price comes into the gap; filled = price goes through it. Valid = not filled.
+  Liquidity: yesterday's high and low (PDH, PDL) and today's first 15 minutes' high and low (9:15-9:30). Swept = a
+     candle's wick goes through the level and the candle closes back on the other side.
+  Support / resistance on a card: the nearest levels below / above the price among unbroken swing lows / highs,
+     valid order blocks and the liquidity levels, on 5-minute candles (levels within 0.15% merged).
+  Only finished candles are used, so a block never appears and disappears while a candle is still forming.
+  The price on the card is the live price (Stock list prices, saved every minute).
+
+Data: the top 20 stocks on each side get fresh 5-minute candles from Dhan every minute (dash_cache/). The rest use the
+Stock list's 5-minute candles (tf_cache/, refreshed every 15 minutes) with the live price. Not here: the share of
+volume traded at the ask ("buyers %"), which needs a tick-by-tick feed, and pre-open (9:00-9:15) ranking.
+
+    python dashboard.py           # one update (cron every minute in market hours, via run_dash.sh)
+    python dashboard.py --force   # one update even outside market hours
+    python dashboard.py --no-fetch   # no Dhan candle calls (when the 15-minute Stock list job is running)
+"""
+from __future__ import annotations
+
+import json
+import os
+import pickle
+import statistics
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+OUT_FILE = HERE / "reports" / "dashboard.json"
+ADR_FILE = HERE / "reports" / "dash_adr.json"
+OPT_FILE = HERE / "reports" / "dash_options.pkl"
+SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"
+STREAK_FILE = HERE / "reports" / "stock_list_streaks.json"
+SCRIP_FILE = HERE / "dhan_scrip_master.csv"
+TF_CACHE = HERE / "tf_cache"
+DASH_CACHE = HERE / "dash_cache"
+
+SWING_K = 3             # candles on each side of a swing
+BIG = 2.0               # a candle this many times the average range is never an order block
+AVG_N = 20              # candles in that average
+MERGE = 0.0015          # support / resistance levels this close (0.15%) count as one
+ADR_DAYS = 50
+DAYS_5M = 8             # trading days of 5-minute candles analysed for a card
+FETCH_N = int(os.getenv("DASH_FETCH", "20"))      # fresh candles for this many stocks on each side
+MAX_MOVE = 20.0
+VOL_BARS = 30
+OPEN_MIN = 9 * 60 + 15
+FUTS = [("NIFTY", "NSE"), ("BANKNIFTY", "NSE"), ("SENSEX", "BSE")]
+TF_MIN = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "1H": 60}
+
+
+# ---------------------------------------------------------------- candles (pure)
+def bars_from_df(df) -> list:
+    """[(time 'YYYY-MM-DD HH:MM', open, high, low, close, volume)] from a DataFrame with OHLCV columns."""
+    if df is None or not len(df):
+        return []
+    vol = df["Volume"] if "Volume" in df else [0] * len(df)
+    return [(t.strftime("%Y-%m-%d %H:%M"), float(o), float(h), float(lo), float(c), float(v or 0))
+            for t, o, h, lo, c, v in zip(df.index, df["Open"], df["High"], df["Low"], df["Close"], vol)]
+
+
+def _mins(t: str) -> int:
+    return int(t[11:13]) * 60 + int(t[14:16])
+
+
+def resample(bars: list, minutes: int) -> list:
+    """Candles of `minutes` that start at 9:15 each day (1H: 9:15, 10:15 ... 15:15). minutes=0: one per day."""
+    out, key = [], None
+    for t, o, h, lo, c, v in bars:
+        m = _mins(t) - OPEN_MIN
+        if minutes and (m < 0 or m >= 375):
+            continue
+        if minutes:
+            s = OPEN_MIN + (m // minutes) * minutes
+            k = f"{t[:10]} {s // 60:02d}:{s % 60:02d}"
+        else:
+            k = f"{t[:10]} 00:00"
+        if k != key:
+            out.append([k, o, h, lo, c, v])
+            key = k
+        else:
+            b = out[-1]
+            b[2], b[3], b[4], b[5] = max(b[2], h), min(b[3], lo), c, b[5] + v
+    return [tuple(b) for b in out]
+
+
+def closed(bars: list, minutes: int, now: datetime | None) -> list:
+    """Drop the candle still forming at `now` (a candle that starts at t has finished at t + minutes)."""
+    if not bars or now is None or not minutes:
+        return bars
+    stamp = (now - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M")
+    return [b for b in bars if b[0] <= stamp]
+
+
+def last_days(bars: list, n: int) -> list:
+    days = sorted({b[0][:10] for b in bars})[-n:]
+    return [b for b in bars if b[0][:10] >= days[0]] if days else []
+
+
+def vwap(bars: list) -> list:
+    """Session VWAP for each candle (typical price weighted by volume, from the day's first candle)."""
+    out, day, pv, vv = [], None, 0.0, 0.0
+    for t, o, h, lo, c, v in bars:
+        if t[:10] != day:
+            day, pv, vv = t[:10], 0.0, 0.0
+        pv += (h + lo + c) / 3 * v
+        vv += v
+        out.append(round(pv / vv, 2) if vv else round(c, 2))
+    return out
+
+
+# ---------------------------------------------------------------- structure (pure)
+def analyze(bars: list, mode: str = "confirmed", k: int = SWING_K) -> dict:
+    """Swings, BOS / CHoCH, order blocks and fair value gaps on finished candles. Index numbers point into `bars`.
+    mode "instant" adds the two-candle order blocks (see the module text)."""
+    n = len(bars)
+    O = [b[1] for b in bars]
+    H = [b[2] for b in bars]
+    L = [b[3] for b in bars]
+    C = [b[4] for b in bars]
+    rng = [h - lo for h, lo in zip(H, L)]
+
+    def big(i):
+        w = rng[max(0, i - AVG_N):i]
+        avg = sum(w) / len(w) if w else 0
+        return avg > 0 and rng[i] >= BIG * avg
+
+    events, obs, fvgs, swings = [], [], [], []
+    live_ob, live_fvg, seen = [], [], set()
+    hi = lo = None              # the last swing high / low that has not been broken yet
+    up_sw, dn_sw = [], []       # every unbroken swing (for support and resistance)
+    trend = 0
+
+    def add_ob(d, src, j, why):
+        if (d, src) in seen or big(src):
+            return
+        seen.add((d, src))
+        z = {"dir": d, "top": H[src], "bot": L[src], "i": src, "fi": j, "why": why,
+             "test_i": None, "break_i": None}
+        obs.append(z)
+        live_ob.append(z)
+
+    for j in range(n):
+        # zones formed earlier meet this candle
+        for z in list(live_ob):
+            if (z["dir"] > 0 and C[j] < z["bot"]) or (z["dir"] < 0 and C[j] > z["top"]):
+                z["break_i"] = j
+                live_ob.remove(z)
+            elif z["test_i"] is None and ((z["dir"] > 0 and L[j] <= z["top"]) or (z["dir"] < 0 and H[j] >= z["bot"])):
+                z["test_i"] = j
+        for g in list(live_fvg):
+            if (g["dir"] > 0 and L[j] <= g["bot"]) or (g["dir"] < 0 and H[j] >= g["top"]):
+                g["fill_i"] = j
+                g["touch_i"] = g["touch_i"] if g["touch_i"] is not None else j
+                live_fvg.remove(g)
+            elif g["touch_i"] is None and ((g["dir"] > 0 and L[j] <= g["top"]) or (g["dir"] < 0 and H[j] >= g["bot"])):
+                g["touch_i"] = j
+        # a swing whose 3 later candles have all closed by the previous candle
+        i = j - 1 - k
+        if i >= k:
+            if H[i] > max(H[i - k:i]) and H[i] > max(H[i + 1:i + k + 1]):
+                hi = {"i": i, "p": H[i]}
+                up_sw.append(hi)
+                swings.append({"dir": 1, "i": i, "p": H[i], "ci": i + k})
+            if L[i] < min(L[i - k:i]) and L[i] < min(L[i + 1:i + k + 1]):
+                lo = {"i": i, "p": L[i]}
+                dn_sw.append(lo)
+                swings.append({"dir": -1, "i": i, "p": L[i], "ci": i + k})
+        # breaks on this candle's close
+        if hi and C[j] > hi["p"]:
+            events.append({"kind": "CHoCH" if trend < 0 else "BOS", "dir": 1, "level": hi["p"], "from_i": hi["i"], "i": j})
+            trend = 1
+            span = range(j - 1, hi["i"] - 1, -1)
+            src = next((x for x in span if C[x] < O[x] and not big(x)), None)
+            if src is None:
+                cand = [x for x in span if not big(x)]
+                src = min(cand, key=lambda x: L[x]) if cand else None
+            if src is not None:
+                add_ob(1, src, j, "break")
+            hi = None
+        if lo and C[j] < lo["p"]:
+            events.append({"kind": "CHoCH" if trend > 0 else "BOS", "dir": -1, "level": lo["p"], "from_i": lo["i"], "i": j})
+            trend = -1
+            span = range(j - 1, lo["i"] - 1, -1)
+            src = next((x for x in span if C[x] > O[x] and not big(x)), None)
+            if src is None:
+                cand = [x for x in span if not big(x)]
+                src = max(cand, key=lambda x: H[x]) if cand else None
+            if src is not None:
+                add_ob(-1, src, j, "break")
+            lo = None
+        up_sw[:] = [s for s in up_sw if C[j] <= s["p"]]
+        dn_sw[:] = [s for s in dn_sw if C[j] >= s["p"]]
+        if mode == "instant" and j >= 1:
+            if C[j - 1] < O[j - 1] and C[j] > H[j - 1]:
+                add_ob(1, j - 1, j, "instant")
+            if C[j - 1] > O[j - 1] and C[j] < L[j - 1]:
+                add_ob(-1, j - 1, j, "instant")
+        # fair value gap that this candle completes (all 3 candles in one session)
+        if j >= 2 and bars[j][0][:10] == bars[j - 2][0][:10]:
+            if L[j] > H[j - 2]:
+                g = {"dir": 1, "top": L[j], "bot": H[j - 2], "i": j - 1, "fi": j, "touch_i": None, "fill_i": None}
+                fvgs.append(g)
+                live_fvg.append(g)
+            elif H[j] < L[j - 2]:
+                g = {"dir": -1, "top": L[j - 2], "bot": H[j], "i": j - 1, "fi": j, "touch_i": None, "fill_i": None}
+                fvgs.append(g)
+                live_fvg.append(g)
+    return {"events": events, "obs": obs, "fvgs": fvgs, "swings": swings, "trend": trend,
+            "swing_hi": [s["p"] for s in up_sw], "swing_lo": [s["p"] for s in dn_sw]}
+
+
+def liquidity(bars: list, day: str | None = None) -> list:
+    """Yesterday's high / low and today's first-15-minute high / low, each with the time it was swept (or None).
+    `bars` are intraday candles; today = `day` (default: the last day in them), yesterday = the day before it."""
+    days = sorted({b[0][:10] for b in bars})
+    if not days:
+        return []
+    day = day or days[-1]
+    today = [b for b in bars if b[0][:10] == day]
+    before = [d for d in days if d < day]
+    out = []
+    if before:
+        prev = [b for b in bars if b[0][:10] == before[-1]]
+        out += [{"name": "PDH", "p": max(b[2] for b in prev), "side": 1},
+                {"name": "PDL", "p": min(b[3] for b in prev), "side": -1}]
+    first = [b for b in today if _mins(b[0]) < OPEN_MIN + 15]
+    after = [b for b in today if _mins(b[0]) >= OPEN_MIN + 15]
+    if first and after:
+        out += [{"name": "15m high", "p": max(b[2] for b in first), "side": 1, "after": True},
+                {"name": "15m low", "p": min(b[3] for b in first), "side": -1, "after": True}]
+    for lv in out:
+        lv["swept"] = None
+        for b in (after if lv.pop("after", False) else today):
+            if (lv["side"] > 0 and b[2] > lv["p"] and b[4] < lv["p"]) or (lv["side"] < 0 and b[3] < lv["p"] and b[4] > lv["p"]):
+                lv["swept"] = b[0][11:16]
+                break
+        lv["p"] = round(lv["p"], 2)
+    return out
+
+
+def levels(price: float, a: dict, liq: list, n: int = 2) -> tuple[list, list]:
+    """(support 1..n, resistance 1..n) nearest the price; levels within MERGE of each other count once."""
+    below, above = [], []
+    for p in a.get("swing_lo") or []:
+        (below if p < price else above).append(p)
+    for p in a.get("swing_hi") or []:
+        (above if p > price else below).append(p)
+    for z in a.get("obs") or []:
+        if z["break_i"] is not None:
+            continue
+        for p in (z["top"], z["bot"]):
+            if p < price:
+                below.append(p)
+            elif p > price:
+                above.append(p)
+    for lv in liq:
+        (below if lv["p"] < price else above).append(lv["p"])
+
+    def pick(xs, rev):
+        out = []
+        for p in sorted(set(xs), reverse=rev):
+            if not out or abs(p / out[-1] - 1) > MERGE:
+                out.append(p)
+            if len(out) == n:
+                break
+        return [round(x, 2) for x in out]
+    return pick(below, True), pick(above, False)
+
+
+def zone_note(price: float, zones: list, what: str, live_key: str) -> str | None:
+    """'Inside <what>' or 'x% below <what>' / 'x% above <what>' for the nearest valid zone."""
+    live = [z for z in zones if z.get(live_key) is None]
+    if not live or not price:
+        return None
+    for z in live:
+        if z["bot"] <= price <= z["top"]:
+            return f"Inside {'bullish' if z['dir'] > 0 else 'bearish'} {what}"
+    z = min(live, key=lambda z: min(abs(price - z["bot"]), abs(price - z["top"])))
+    if z["bot"] > price:
+        return f"{(z['bot'] / price - 1) * 100:.1f}% below {what}"
+    return f"{(price / z['top'] - 1) * 100:.1f}% above {what}"
+
+
+def near_ob(price: float, obs: list, pct: float = 0.3) -> bool:
+    for z in obs:
+        if z["break_i"] is None and z["bot"] * (1 - pct / 100) <= price <= z["top"] * (1 + pct / 100):
+            return True
+    return False
+
+
+def liq_note(liq: list) -> str:
+    sw = [f"{lv['name']} swept {lv['swept']}" for lv in liq if lv.get("swept")]
+    return " · ".join(sw) if sw else "Liquidity not swept"
+
+
+def pct(a, b):
+    try:
+        return round((float(a) / float(b) - 1) * 100, 2) if a and b else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def card(sym: str, bars5: list, price: float, prev: float | None, opn: float | None, adr: float | None,
+         sector: str = "", lot: int | None = None, day: str | None = None) -> dict:
+    """One stock's (or future's) card from its finished 5-minute candles and live price. day: the day of the price
+    (default: the last day of the candles)."""
+    a = analyze(bars5)
+    today = day or (bars5[-1][0][:10] if bars5 else "")
+    liq = liquidity(bars5, today)
+    s, r = levels(price, a, liq)
+    tb = [b for b in bars5 if b[0][:10] == today]
+    ev = a["events"][-1] if a["events"] else None
+    a15 = analyze(resample(bars5, 15))
+    vw = vwap(bars5)[-1] if bars5 else None
+    move = (price - opn) if (price and opn) else None
+    return {"symbol": sym, "sector": sector, "lot": lot, "ltp": round(price, 2) if price else None,
+            "chg": pct(price, prev), "chg_rs": round(price - prev, 2) if price and prev else None,
+            "open": opn, "move": round(move, 2) if move is not None else None,
+            "disp": round(move / adr, 2) if move is not None and adr else None, "adr": round(adr, 2) if adr else None,
+            "side": (1 if move > 0 else -1 if move < 0 else 0) if move is not None else 0,
+            "tag": {"kind": ev["kind"], "dir": ev["dir"], "t": bars5[ev["i"]][0][11:16] if ev else None} if ev else None,
+            "trend5": a["trend"], "trend15": a15["trend"], "support": s, "resist": r,
+            "ob_note": zone_note(price, a["obs"], "OB", "break_i"), "fvg_note": zone_note(price, a["fvgs"], "FVG", "fill_i"),
+            "liq_note": liq_note(liq), "near_ob": near_ob(price, a["obs"]) if price else False,
+            "vwap": vw, "above_vwap": (price > vw) if price and vw else None,
+            "vols": [[round(b[5]), 1 if b[4] >= b[1] else -1] for b in tb[-VOL_BARS:]],
+            "bars_to": bars5[-1][0][11:16] if bars5 else None}
+
+
+def rank(cards: list) -> None:
+    """Score 1-99 and place on each side, by move since open / normal daily range (or % move with no range)."""
+    for side in (1, -1):
+        xs = [c for c in cards if c["side"] == side]
+        key = lambda c: abs(c["disp"]) if c["disp"] is not None else abs(c["move"] or 0) / max(c["ltp"] or 1, 1) * 50
+        xs.sort(key=key, reverse=True)
+        n = len(xs)
+        for i, c in enumerate(xs):
+            c["rank"], c["of"] = i + 1, n
+            c["score"] = max(1, min(99, round(100 * (n - i) / n))) if n else None
+    for c in cards:
+        if c["side"] == 0:
+            c["rank"] = c["of"] = c["score"] = None
+
+
+def sector_lines(closes: dict, prev: dict, sector: dict, now_ltp: dict, now_t: str | None, min_n: int = 3) -> dict:
+    """{"times": [...], "lines": {sector: [median % ...]}, "now": {sector: median %}}. closes: {sym: [(HH:MM, close)]}
+    of today's finished 5-minute candles."""
+    times = sorted({t for v in closes.values() for t, _ in v})
+    if now_t and (not times or now_t > times[-1]):
+        times.append(now_t)
+    by = {}
+    for s, sec in sector.items():
+        if sec and prev.get(s):
+            by.setdefault(sec, []).append(s)
+    lines, now = {}, {}
+    for sec, syms in by.items():
+        if len(syms) < min_n:
+            continue
+        series = []
+        for t in times:
+            v = []
+            for s in syms:
+                if t == now_t and now_ltp.get(s):
+                    v.append(pct(now_ltp[s], prev[s]))
+                else:
+                    c = dict(closes.get(s) or []).get(t)
+                    if c:
+                        v.append(pct(c, prev[s]))
+            v = [x for x in v if x is not None and abs(x) <= MAX_MOVE]
+            series.append(round(statistics.median(v), 2) if len(v) >= min_n else None)
+        lines[sec] = series
+        cur = [pct(now_ltp.get(s), prev[s]) for s in syms]
+        cur = [x for x in cur if x is not None and abs(x) <= MAX_MOVE]
+        if len(cur) >= min_n:
+            now[sec] = round(statistics.median(cur), 2)
+    return {"times": times, "lines": lines, "now": now}
+
+
+# ---------------------------------------------------------------- files
+def _load(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _save(path: Path, data):
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _pkl(path: Path):
+    try:
+        return pickle.loads(path.read_bytes())
+    except Exception:
+        return None
+
+
+def stock_bars(sym: str, now: datetime | None = None, days: int = DAYS_5M) -> list:
+    """Finished 5-minute candles of the last `days` trading days: the Stock list's tf_cache/, with today's fresher
+    candles from dash_cache/ on top where there are any."""
+    name = f"{sym.replace('&', '_')}.pkl"
+    bars = {b[0]: b for b in bars_from_df(_pkl(TF_CACHE / name))}
+    for b in bars_from_df(_pkl(DASH_CACHE / name)):
+        bars[b[0]] = b
+    return closed(last_days([bars[t] for t in sorted(bars)], days), 5, now)
+
+
+def adr_map(syms, day: str) -> dict:
+    """{symbol: average daily high-low of the 50 daily candles before `day`}, from the scan's daily cache/,
+    worked out once a day."""
+    old = _load(ADR_FILE) or {}
+    if old.get("date") == day and old.get("adr"):
+        return old["adr"]
+    import chart_data as CD
+    out = {}
+    for s in syms:
+        df = CD.daily_df(s)
+        if df is None or not len(df):
+            continue
+        d = df[df.index.strftime("%Y-%m-%d") < day].tail(ADR_DAYS)
+        if len(d) >= 10:
+            out[s] = round(float((d["High"] - d["Low"]).mean()), 2)
+    if out:
+        _save(ADR_FILE, {"date": day, "adr": out})
+    return out
+
+
+def scrip_futures(scrip_file: Path = SCRIP_FILE, today: str | None = None) -> dict:
+    """{name: {"id", "seg", "expiry", "lot"}} of the front-month NIFTY, BANKNIFTY and SENSEX futures."""
+    import pandas as pd
+    today = today or date.today().isoformat()
+    try:
+        df = pd.read_csv(scrip_file, low_memory=False, usecols=lambda c: c in (
+            "SEM_EXM_EXCH_ID", "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL", "SEM_SMST_SECURITY_ID",
+            "SEM_EXPIRY_DATE", "SEM_LOT_UNITS"))
+    except (OSError, ValueError):
+        return {}
+    df = df[df.SEM_INSTRUMENT_NAME == "FUTIDX"]
+    out = {}
+    for name, exch in FUTS:
+        d = df[(df.SEM_EXM_EXCH_ID == exch) & (df.SEM_TRADING_SYMBOL.astype(str).str.split("-").str[0] == name)]
+        exp = pd.to_datetime(d.SEM_EXPIRY_DATE, errors="coerce").dt.strftime("%Y-%m-%d")
+        d = d.assign(_e=exp)
+        d = d[d._e >= today].sort_values("_e")
+        if len(d):
+            r = d.iloc[0]
+            out[name] = {"id": str(int(r.SEM_SMST_SECURITY_ID)), "seg": f"{exch}_FNO", "expiry": r._e,
+                         "lot": int(r.SEM_LOT_UNITS) if "SEM_LOT_UNITS" in d and not pd.isna(r.SEM_LOT_UNITS) else None}
+    return out
+
+
+def option_table(scrip_file: Path = SCRIP_FILE, cache: Path = OPT_FILE) -> dict:
+    """{underlying: {"seg", "exp": {expiry: {strike: [ce id, pe id]}}}} of NSE stock options and the NIFTY,
+    BANKNIFTY and SENSEX index options, from Dhan's scrip list (parsed once per file)."""
+    try:
+        key = [str(scrip_file), scrip_file.stat().st_mtime, scrip_file.stat().st_size]
+    except OSError:
+        return {}
+    c = _pkl(cache)
+    if c and c.get("key") == key:
+        return c["table"]
+    import pandas as pd
+    cols = ["SEM_EXM_EXCH_ID", "SEM_INSTRUMENT_NAME", "SEM_TRADING_SYMBOL", "SEM_SMST_SECURITY_ID",
+            "SEM_EXPIRY_DATE", "SEM_STRIKE_PRICE", "SEM_OPTION_TYPE"]
+    try:
+        df = pd.read_csv(scrip_file, usecols=lambda c: c in cols, low_memory=False)
+    except (OSError, ValueError):
+        return {}
+    if not set(cols) <= set(df.columns):
+        return {}
+    idx = {n for n, _ in FUTS}
+    df = df[((df.SEM_EXM_EXCH_ID == "NSE") & (df.SEM_INSTRUMENT_NAME == "OPTSTK")) |
+            ((df.SEM_INSTRUMENT_NAME == "OPTIDX") & df.SEM_EXM_EXCH_ID.isin(["NSE", "BSE"]))]
+    exp = pd.to_datetime(df.SEM_EXPIRY_DATE, errors="coerce")
+    table = {}
+    for ex, inst, sym, e, k, typ, sid in zip(df.SEM_EXM_EXCH_ID, df.SEM_INSTRUMENT_NAME, df.SEM_TRADING_SYMBOL.astype(str),
+                                             exp, df.SEM_STRIKE_PRICE, df.SEM_OPTION_TYPE, df.SEM_SMST_SECURITY_ID):
+        u = sym.split("-")[0]
+        if pd.isna(e) or typ not in ("CE", "PE") or not u or (inst == "OPTIDX" and u not in idx):
+            continue
+        try:
+            row = table.setdefault(u, {"seg": f"{ex}_FNO", "exp": {}})["exp"].setdefault(
+                e.strftime("%Y-%m-%d"), {}).setdefault(float(k), [None, None])
+            row[0 if typ == "CE" else 1] = str(int(sid))
+        except (TypeError, ValueError):
+            continue
+    try:
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_bytes(pickle.dumps({"key": key, "table": table}))
+    except OSError:
+        pass
+    return table
+
+
+def atm_options(table: dict, sym: str, spot: float | None, today: str, n: int = 8) -> dict | None:
+    """Nearest-expiry strikes around the price: {"expiry", "seg", "atm" (index), "strikes": [[k, ce id, pe id]]}."""
+    u = (table or {}).get(sym)
+    if not u or not spot:
+        return None
+    exps = sorted(e for e in u["exp"] if e >= today)
+    if not exps:
+        return None
+    rows = sorted([k, v[0], v[1]] for k, v in u["exp"][exps[0]].items())
+    if not rows:
+        return None
+    a = min(range(len(rows)), key=lambda i: (abs(rows[i][0] - spot), rows[i][0]))
+    lo = max(0, a - n)
+    return {"expiry": exps[0], "seg": u["seg"], "atm": a - lo, "strikes": rows[lo:a + n + 1]}
+
+
+# ---------------------------------------------------------------- Dhan
+def _api():
+    import telegram_notify as T
+    from dhan_api import DhanData
+    env = T.read_env_file()
+    return DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", ""))
+
+
+def fetch_bars(api, sec_id: str, seg: str, inst: str, start: date, end: date, interval: int, sleep=time.sleep) -> list:
+    """Intraday candles from Dhan, start-stamped (Dhan may stamp the end time)."""
+    import intraday_backtest as IB
+    import stock_list as SL
+    df = IB._fetch(api, sec_id, seg, inst, start, end, interval=interval, sleep=lambda s: sleep(max(s, 0.35)))
+    if df is None or not len(df):
+        return []
+    return bars_from_df(SL.to_start_stamps(df, interval))
+
+
+def refresh(api, syms: list, ids: dict, day: date, say=print) -> int:
+    """Today's 5-minute candles from Dhan for these stocks, into dash_cache/. Returns how many worked."""
+    import pandas as pd
+    DASH_CACHE.mkdir(exist_ok=True)
+    ok = 0
+    for s in syms:
+        sid = ids.get(s)
+        if not sid:
+            continue
+        try:
+            import intraday_backtest as IB
+            import stock_list as SL
+            df = SL.to_start_stamps(IB._fetch(api, sid, "NSE_EQ", "EQUITY", day, day, interval=5,
+                                              sleep=lambda x: time.sleep(max(x, 0.35))), 5)
+        except Exception as e:
+            say(f" {s}: {str(e)[:80]}")
+            continue
+        if df is not None and len(df):
+            tmp = DASH_CACHE / f"{s.replace('&', '_')}.tmp"
+            tmp.write_bytes(pickle.dumps(df[df.index >= pd.Timestamp(day)]))
+            tmp.replace(DASH_CACHE / f"{s.replace('&', '_')}.pkl")
+            ok += 1
+    for f in DASH_CACHE.glob("*.pkl"):          # yesterday's files are not needed
+        if datetime.fromtimestamp(f.stat().st_mtime).date() < day:
+            f.unlink(missing_ok=True)
+    return ok
+
+
+# ---------------------------------------------------------------- one update
+def build(now: datetime, api=None, fetch: bool = True, say=print) -> dict:
+    import stock_list as SL
+    snap = _load(SNAP_FILE) or {}
+    if not snap.get("snaps"):
+        snap = SL.close_snapfile(_load(STREAK_FILE)) or {}
+    snaps = snap.get("snaps") or []
+    if not snaps:
+        return {"ready": False, "time": now.strftime("%Y-%m-%d %H:%M:%S"), "note": "No Stock list prices saved yet."}
+    ltp, prev, opn = snaps[-1]["ltp"], snap.get("prev") or {}, snap.get("open") or {}
+    sector, lots = snap.get("sector") or {}, SL.fno_lots()
+    day = snap.get("date") or now.date().isoformat()
+    fno = [s for s in sector if s in lots and ltp.get(s)]
+    adr = adr_map(fno, day)
+    # who is on top right now (from the live prices alone), so their candles can be fetched fresh
+    pre = []
+    for s in fno:
+        c = pct(ltp.get(s), prev.get(s))
+        if c is None or abs(c) > MAX_MOVE or not opn.get(s):
+            continue
+        m = ltp[s] - opn[s]
+        pre.append((m / adr[s] if adr.get(s) else m / ltp[s] * 50, s))
+    pre.sort()
+    top = [s for _, s in pre[-FETCH_N:]] + [s for _, s in pre[:FETCH_N]]
+    ids = {v: k for k, v in (snap.get("ids") or {}).items()}
+    fetched = 0
+    live_day = day == now.date().isoformat()
+    if fetch and api is not None and live_day:
+        fetched = refresh(api, top, ids, now.date(), say=say)
+    cards, odd, closes = [], [], {}
+    for s in sector:
+        if not ltp.get(s):
+            continue
+        bars = stock_bars(s, now if live_day else None)
+        if bars and bars[-1][0][:10] == day:
+            closes[s] = [(b[0][11:16], b[4]) for b in bars if b[0][:10] == day]
+        if s not in lots:
+            continue
+        c = pct(ltp.get(s), prev.get(s))
+        if c is not None and abs(c) > MAX_MOVE:
+            odd.append(s)
+            continue
+        if not bars:
+            continue
+        cards.append(card(s, bars, ltp[s], prev.get(s), opn.get(s), adr.get(s), sector.get(s, ""), lots.get(s), day))
+        cards[-1]["fresh"] = s in top
+    rank(cards)
+    cards.sort(key=lambda c: (-c["side"], c["rank"] or 9999))
+    sl = sector_lines(closes, prev, sector, ltp, snaps[-1]["t"][11:16])
+    secs = sorted(sl["now"].items(), key=lambda x: -x[1])
+    # index futures
+    futs = []
+    try:
+        fut_ids = scrip_futures(today=day)
+    except Exception:
+        fut_ids = {}
+    q = {}
+    if api is not None and fut_ids and live_day:
+        try:
+            q = api.quotes(fno_ids=[f["id"] for f in fut_ids.values() if f["seg"] == "NSE_FNO"],
+                           bse_fno_ids=[f["id"] for f in fut_ids.values() if f["seg"] == "BSE_FNO"])
+        except Exception as e:
+            say(f" futures quote: {str(e)[:80]}")
+    old = {f["symbol"]: f for f in ((_load(OUT_FILE) or {}).get("futures") or [])}
+    for name, f in fut_ids.items():
+        v = q.get((f["seg"], f["id"])) or {}
+        bars = []
+        if api is not None and fetch and live_day:
+            try:
+                bars = closed(fetch_bars(api, f["id"], f["seg"], "FUTIDX", now.date() - timedelta(days=10), now.date(), 5), 5, now)
+            except Exception as e:
+                say(f" {name} FUT candles: {str(e)[:80]}")
+        if not bars or not v.get("ltp"):
+            if name in old:
+                futs.append(old[name])
+            continue
+        today_bars = [b for b in bars if b[0][:10] == bars[-1][0][:10]]
+        x = card(name, last_days(bars, DAYS_5M), v["ltp"], v.get("prev_close"), v.get("open") or (today_bars[0][1] if today_bars else None), None)
+        x.update(name=f"{name} FUT", expiry=f["expiry"], fut=True, id=f["id"], seg=f["seg"], lot=f.get("lot"))
+        futs.append(x)
+    nb, ns = sum(c["side"] > 0 for c in cards), sum(c["side"] < 0 for c in cards)
+    return {"ready": True, "v": 1, "time": snaps[-1]["t"], "built": now.strftime("%Y-%m-%d %H:%M:%S"), "date": day,
+            "live": live_day, "bull": nb, "bear": ns, "cards": cards, "odd": odd, "futures": futs,
+            "lead": {"name": secs[0][0], "chg": secs[0][1]} if secs else None,
+            "lag": {"name": secs[-1][0], "chg": secs[-1][1]} if secs else None,
+            "sectors": [{"name": k, "chg": v, "n": sum(1 for c in cards if c["sector"] == k)} for k, v in secs],
+            "lines": sl, "fetched": fetched}
+
+
+# ---------------------------------------------------------------- chart (for the website)
+_CHART_CACHE: dict = {}
+
+
+def _cached(key, ttl, make):
+    hit = _CHART_CACHE.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    v = make()
+    _CHART_CACHE[key] = (time.time(), v)
+    if len(_CHART_CACHE) > 60:
+        for k in sorted(_CHART_CACHE, key=lambda k: _CHART_CACHE[k][0])[:20]:
+            _CHART_CACHE.pop(k, None)
+    return v
+
+
+def _epoch(t: str) -> int:
+    import calendar
+    return calendar.timegm(datetime.strptime(t, "%Y-%m-%d %H:%M").timetuple())
+
+
+def chart(sym: str, tf: str, mode: str = "confirmed", fut: bool = False, api=None, now: datetime | None = None,
+          dash: dict | None = None) -> dict:
+    """One chart for the Dashboard: candles, VWAP, swings, BOS / CHoCH, order blocks, FVGs, liquidity, today's events.
+    Times are Indian clock time written as if UTC, so the chart shows 9:15 for 9:15."""
+    import chart_data as CD
+    now = now or datetime.now()
+    sym = CD.clean_symbol(sym)
+    tf = tf if tf in ("1m", "3m", "5m", "15m", "1H", "D") else "5m"
+    mode = "instant" if mode == "instant" else "confirmed"
+    dash = dash or _load(OUT_FILE) or {}
+    info = next((c for c in (dash.get("futures") if fut else dash.get("cards")) or []
+                 if c.get("symbol") == sym), None)
+    out = {"symbol": sym, "tf": tf, "mode": mode, "fut": fut, "info": info, "candles": [], "note": None}
+    snap = _load(SNAP_FILE) or {}
+    ids = {v: k for k, v in (snap.get("ids") or {}).items()}
+    today = now.date()
+    try:
+        if fut:
+            f = (scrip_futures(today=today.isoformat()) or {}).get(sym)
+            if not f:
+                out["note"] = "This future is not in Dhan's scrip list on the server."
+                return out
+            if tf == "D":
+                tf = out["tf"] = "1H"
+            iv = 1 if TF_MIN[tf] < 5 else 5
+            days = 4 if iv == 1 else 20
+            bars = _cached(("fut", sym, iv), 50, lambda: fetch_bars(api, f["id"], f["seg"], "FUTIDX",
+                                                                    today - timedelta(days=days), today, iv))
+        elif tf == "D":
+            bars = bars_from_df(CD.daily_df(sym))[-300:]
+            bars = [(b[0][:10] + " 00:00",) + b[1:] for b in bars]
+            t5 = stock_bars(sym, None, 1)
+            if t5 and (not bars or bars[-1][0][:10] < t5[-1][0][:10]):
+                d = resample(t5, 0)[-1]
+                live = (snap.get("snaps") or [{}])[-1].get("ltp", {}).get(sym)
+                if live and snap.get("date") == d[0][:10]:
+                    d = (d[0], d[1], max(d[2], live), min(d[3], live), live, d[5])
+                bars.append(d)
+        elif TF_MIN[tf] < 5:
+            sid = ids.get(sym)
+            if not sid or api is None:
+                out["note"] = "1-minute candles need the stock's Dhan id from the Stock list prices."
+                return out
+            bars = _cached(("eq", sym, 1), 50, lambda: fetch_bars(api, sid, "NSE_EQ", "EQUITY", today - timedelta(days=4), today, 1))
+        else:
+            bars = stock_bars(sym, None, 30)
+            sid = ids.get(sym)
+            last_t = bars[-1][0] if bars else ""
+            if api is not None and sid and (now - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M") > last_t \
+                    and now.weekday() < 5 and (9, 15) <= (now.hour, now.minute) <= (15, 40):
+                fresh = _cached(("eq", sym, 5), 50, lambda: fetch_bars(api, sid, "NSE_EQ", "EQUITY", today, today, 5))
+                m = {b[0]: b for b in bars}
+                m.update({b[0]: b for b in fresh})
+                bars = [m[t] for t in sorted(m)]
+    except Exception as e:
+        out["note"] = f"Dhan: {str(e)[:120]}"
+        return out
+    if tf == "3m":
+        bars = resample(bars, 3)
+    elif tf in ("15m", "1H"):
+        bars = resample(bars, TF_MIN[tf])
+    live_bar = None
+    if tf != "D":
+        mins = TF_MIN[tf]
+        fin = closed(bars, mins, now)
+        live_bar = bars[len(fin)] if len(bars) > len(fin) else None
+        bars = fin
+    keep = {"1m": 2, "3m": 3, "5m": 10, "15m": 20, "1H": 30}.get(tf)
+    if keep:
+        bars = last_days(bars, keep)
+    if not bars:
+        out["note"] = "No candles for this stock yet."
+        return out
+    a = analyze(bars, mode)
+    liq = liquidity(bars) if tf != "D" else []
+    T = [b[0] for b in bars]
+    day = T[-1][:10]
+
+    def hm(i):
+        return None if i is None else (T[i][11:16] if T[i][:10] == day else T[i][5:10] + " " + T[i][11:16])
+    ev = []
+    for e in a["events"]:
+        if T[e["i"]][:10] == day:
+            ev.append({"t": T[e["i"]][11:16], "i": e["i"], "text": f"{e['kind']} {'up' if e['dir'] > 0 else 'down'} at {e['level']:.2f}"})
+    for z in a["obs"]:
+        kind = "Bullish" if z["dir"] > 0 else "Bearish"
+        for key, word in (("fi", "formed"), ("test_i", "tested"), ("break_i", "broken")):
+            i = z[key]
+            if i is not None and T[i][:10] == day:
+                ev.append({"t": T[i][11:16], "i": i, "text": f"{kind} order block {word} {z['bot']:.2f}-{z['top']:.2f}"})
+    for g in a["fvgs"]:
+        for key, word in (("fi", "formed"), ("fill_i", "filled")):
+            i = g[key]
+            if i is not None and T[i][:10] == day:
+                ev.append({"t": T[i][11:16], "i": i, "text": f"{'Bullish' if g['dir'] > 0 else 'Bearish'} FVG {word} {g['bot']:.2f}-{g['top']:.2f}"})
+    for lv in liq:
+        if lv["swept"]:
+            i = next((k for k in range(len(T)) if T[k][:10] == day and T[k][11:16] == lv["swept"]), None)
+            ev.append({"t": lv["swept"], "i": i, "text": f"{lv['name']} {lv['p']:.2f} swept"})
+    ev.sort(key=lambda x: (x["t"], x["text"]))
+    vw = vwap(bars) if tf != "D" else []
+    out.update(
+        candles=[[_epoch(b[0]), round(b[1], 2), round(b[2], 2), round(b[3], 2), round(b[4], 2), round(b[5])] for b in bars],
+        live=[_epoch(live_bar[0]), round(live_bar[1], 2), round(live_bar[2], 2), round(live_bar[3], 2), round(live_bar[4], 2), round(live_bar[5])] if live_bar else None,
+        vwap=[[_epoch(T[i]), v] for i, v in enumerate(vw)],
+        obs=[{"dir": z["dir"], "top": round(z["top"], 2), "bot": round(z["bot"], 2), "i": z["i"], "fi": z["fi"],
+              "test": hm(z["test_i"]), "brk": hm(z["break_i"]), "bi": z["break_i"], "why": z["why"]} for z in a["obs"]][-60:],
+        fvgs=[{"dir": g["dir"], "top": round(g["top"], 2), "bot": round(g["bot"], 2), "i": g["i"], "fi": g["fi"],
+               "touch": hm(g["touch_i"]), "fill": hm(g["fill_i"]), "bi": g["fill_i"]} for g in a["fvgs"]][-60:],
+        events=[{"kind": e["kind"], "dir": e["dir"], "level": round(e["level"], 2), "from_i": e["from_i"], "i": e["i"]}
+                for e in a["events"]][-40:],
+        liq=liq, log=ev[-40:], last_close=round(bars[-1][4], 2), day=day)
+    try:
+        spot = (info or {}).get("ltp") or bars[-1][4]
+        out["options"] = atm_options(option_table(), sym, spot, today.isoformat())
+    except Exception:
+        out["options"] = None
+    return out
+
+
+# ---------------------------------------------------------------- command
+def window(now: datetime) -> bool:
+    return now.weekday() < 5 and (9, 15) <= (now.hour, now.minute) <= (15, 35)
+
+
+def main(argv: list) -> None:
+    now = datetime.now()               # the server runs on IST
+    if "--force" not in argv and not window(now):
+        return
+    os.chdir(HERE)
+    t0 = time.time()
+    api = None
+    try:
+        api = _api()
+    except Exception as e:
+        print(f"{now:%H:%M} Dhan: {e}")
+    d = build(now, api, fetch="--no-fetch" not in argv, say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"))
+    if d.get("ready"):
+        _save(OUT_FILE, d)
+    print(f"{now:%Y-%m-%d %H:%M} dashboard: {len(d.get('cards') or [])} cards, {d.get('fetched', 0)} fresh, "
+          f"{len(d.get('futures') or [])} futures in {time.time() - t0:.0f}s")
+
+
+if __name__ == "__main__":
+    main(sys.argv)
