@@ -409,6 +409,10 @@ def add_snapshot(snapfile: dict | None, quotes: dict, meta: dict, now: datetime)
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
     f["snaps"] = [x for x in f["snaps"] if _t(x["t"]) >= now - timedelta(minutes=KEEP_MIN)]
     f["snaps"].append({"t": stamp, "ltp": {s: q["ltp"] for s, q in quotes.items() if q.get("ltp")}})
+    if "s916" not in f and (now.hour, now.minute) >= (9, 16) and f["snaps"][-1]["ltp"]:
+        # the first prices after the 9:15 candle, kept all day for the 1min tab (first_min.py), with the
+        # previous closes as they were then
+        f["s916"] = dict(f["snaps"][-1], prev=dict(f["prev"]))
     return f
 
 

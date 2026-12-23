@@ -1344,8 +1344,10 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function draw(j){
     var put=which==='put', c=put?(j.opt_candles||[]):(j.candles||[]), day=j.date;
     if(!c.length&&put&&(j.ticks||[]).length)c=j.ticks.map(function(t){return [t[0],t[1],t[1],t[1],t[1]]});
+    if(!c.length&&put){box.style.display='none';msg.textContent=j.pick?'No 1-minute trades in this put yet.':'';return}
+    msg.textContent=put&&!(j.opt_candles||[]).length?'No 1-minute candles from Dhan for this put yet: showing the put price saved each minute.':'';
     if(!c.length){box.style.display='none';msg.textContent=j.pick?(put?'The put’s 1-minute candles appear once the put is known (after 9:16).':'The stock’s 1-minute candles appear after 9:16.'):'';return}
-    msg.textContent=''; box.style.display='';
+    box.style.display='';
     lib(function(){
       var key=which+'|'+day;
       if(chart&&drawnKey!==key){chart.remove();chart=null;lines=[]}
@@ -1368,24 +1370,28 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     last=j;
     var p=j.pick, f=j.first, s=j.signal, o=j.opt, lv=j.live, r=j.result, h='';
     var rule=j.rule||{until:585,below:'low'}, until=Math.floor(rule.until/60)+':'+('0'+rule.until%60).slice(-2);
-    tm.textContent=lv&&lv.at?'Put price at '+lv.at+(j.open?' · updates every minute':' · market closed'):'';
+    tm.textContent=lv&&lv.at?'Updated '+lv.at+(j.open?' · every minute':' · market closed'):'';
     if(!j.ready||!p){
       h='<div class="empty">'+(j.ready&&j.note?esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'. ':'')+'The pick is made from the Stock list prices at 9:16 on a market day (No. 1 F&amp;O loser from yesterday’s close). This tab fills in by itself from then on.</div>';
     }else{
       h+='<div class="slspot" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">';
-      h+='<div><span class="mut">No. 1 F&amp;O loser at '+esc(p.at)+'</span><br><b style="font-size:18px">'+esc(p.symbol)+'</b> <span class="neg num">'+p.chg.toFixed(2)+'%</span> <span class="fno">lot '+p.lot+'</span>'+
-        '<div class="dim" style="font-size:11.5px;margin-top:3px">Next: '+(p.top||[]).slice(1).map(function(x){return esc(x.symbol)+' '+x.chg.toFixed(2)+'%'}).join(' · ')+'</div></div>';
+      h+='<div><span class="mut">No. 1 F&amp;O loser '+(p.source==='open'?'by today’s open (no 9:16 prices were saved today)':'at '+esc(p.at))+'</span><br><b style="font-size:18px">'+esc(p.symbol)+'</b> <span class="neg num">'+p.chg.toFixed(2)+'%</span> <span class="fno">lot '+p.lot+'</span>'+
+        '<div class="dim" style="font-size:11.5px;margin-top:3px">Next: '+(p.top||[]).slice(1).map(function(x){return esc(x.symbol)+' '+x.chg.toFixed(2)+'%'}).join(' · ')+'</div>'+
+        ((p.odd||[]).length?'<div class="dim" style="font-size:11.5px;margin-top:3px">Left out (move over 20%, likely a split, bonus or wrong close): '+p.odd.map(esc).join(', ')+'</div>':'')+'</div>';
       h+='<div><span class="mut">9:15 first 1-min candle</span><br>'+(f?'O '+px(f.open)+' · H <b>'+px(f.high)+'</b> · L '+px(f.low)+' · C '+px(f.close)+' <span class="'+(f.red?'neg':'pos')+'">'+(f.red?'red':'green')+'</span>':'<span class="dim">Waiting for the candle from Dhan</span>')+'</div>';
       h+='<div><span class="mut">Signal</span><br>'+(s?'<b class="neg">'+esc(s.why)+'</b>':j.note?'<span class="dim">'+esc(j.note)+'</span>':f?'<span class="dim">Not yet: watching for a 1-min close under the 9:15 '+esc(rule.below)+' ('+px(rule.below==='low'?f.low:f.open)+') until '+until+'</span>':'<span class="dim">–</span>')+'</div>';
       h+='</div>';
       var k=o?o.strike:(lv&&lv.strike), exp=o?o.expiry:(lv&&lv.expiry);
       if(k!=null){
-        h+='<div class="tbl" style="margin:10px 0"><table><thead><tr><th>ATM put'+(o?'':' (now, not fixed yet)')+'</th><th class="r">Lot</th><th class="r">Live LTP · bid / ask</th><th class="r">Entry</th><th class="r">+₹1,000 at</th><th class="r">-₹1,000 at</th><th class="r">Stock SL (9:15 high)</th><th class="r">P&amp;L</th></tr></thead><tbody><tr>'+
-          '<td><b>'+esc(p.symbol)+' '+esc(dmy(exp))+' '+(+k)+' PE</b>'+(lv&&lv.spot?'<span class="sub dim">stock '+px(lv.spot)+'</span>':'')+'</td><td class="r num">'+p.lot+'</td>'+
-          '<td class="r num">'+(lv?'<b>'+px(lv.ltp)+'</b><span class="sub dim">'+px(lv.bid)+' / '+px(lv.ask)+'</span>':'–')+'</td>'+
-          '<td class="r num">'+(o?px(o.entry)+'<span class="sub dim">'+esc(o.entry_time)+' ask</span>':'–')+'</td><td class="r num pos">'+(o?px(o.target):'–')+'</td><td class="r num neg">'+(o?px(o.loss):'–')+'</td>'+
-          '<td class="r num neg">'+(f?px(f.high):'–')+'</td><td class="r num '+(lv&&lv.pnl>=0?'pos':'neg')+'">'+(lv&&lv.pnl!=null?inr(lv.pnl):'–')+'</td></tr></tbody></table></div>';
+        var price=lv?(lv.price!=null?lv.price:lv.ltp):null;
+        h+='<div class="tbl" style="margin:10px 0"><table><thead><tr><th>ATM put'+(o?'':' (now, not fixed yet)')+'</th><th class="r">Lot</th><th class="r">Put price · bid / ask</th><th class="r">Entry</th><th class="r">+₹1,000 at</th><th class="r">-₹1,000 at</th><th class="r">Stock SL (9:15 high)</th><th class="r">P&amp;L</th></tr></thead><tbody><tr>'+
+          '<td><b>'+esc(p.symbol)+' '+esc(dmy(exp))+' '+(+k)+' PE</b>'+(lv&&lv.spot?'<span class="sub dim">stock now '+px(lv.spot)+'</span>':'')+'</td><td data-l="Lot" class="r num">'+p.lot+'</td>'+
+          '<td data-l="Put price · bid / ask" class="r num">'+(lv?'<b>'+px(price)+'</b><span class="sub dim">'+px(lv.bid)+' / '+px(lv.ask)+'</span>':'–')+'</td>'+
+          '<td data-l="Entry" class="r num">'+(o?px(o.entry)+'<span class="sub dim">'+esc(o.entry_time)+' '+esc(o.entry_how||'ask')+'</span>':'–')+'</td><td data-l="+₹1,000 at" class="r num pos">'+(o?px(o.target):'–')+'</td><td data-l="-₹1,000 at" class="r num neg">'+(o?px(o.loss):'–')+'</td>'+
+          '<td data-l="Stock SL (9:15 high)" class="r num neg">'+(f?px(f.high):'–')+'</td><td data-l="P&amp;L" class="r num '+(lv&&lv.pnl>=0?'pos':'neg')+'">'+(lv&&lv.pnl!=null?inr(lv.pnl):'–')+'</td></tr></tbody></table></div>';
+        if(lv&&(lv.stale||(lv.spread!=null&&lv.spread>5)))h+='<div class="why mut" style="margin:0 0 8px">'+(lv.stale?'The last trade ('+px(lv.ltp)+') is outside the bid / ask, so it is an old price: the middle of bid and ask is shown. ':'')+(lv.spread!=null&&lv.spread>5?'Bid / ask gap is '+lv.spread+'%: few trades in this put, a fill can be far from this price.':'')+'</div>';
       }
+      if(s&&!o&&j.note)h+='<div class="why mut" style="margin:0 0 8px">'+esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'.</div>';
       if(r)h+='<div class="why" style="margin:0 0 8px"><b class="'+(r.pnl>=0?'pos':'neg')+'">'+esc(r.status)+' at '+esc(r.time)+'</b>: '+esc(WHY[r.status]||'')+', put '+px(r.price)+', '+inr(r.pnl)+' for 1 lot before charges. You sell in Dhan; this only shows where the rule’s levels were.</div>';
       h+='<p class="dim" style="font-size:12px">Rule: No. 1 F&amp;O loser from yesterday’s close at 9:16. Signal when the 9:15 candle closes red, else on the first 1-min close under the 9:15 '+esc(rule.below)+' until '+until+'. Put: nearest expiry, strike nearest the stock at the signal, entry at the ask then. SL: ₹1,000 loss or the stock above the 9:15 high. Out at ₹1,000 profit. One trade a day. Display only.</p>';
     }

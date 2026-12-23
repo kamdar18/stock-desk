@@ -51,6 +51,9 @@ FIRST = 9 * 60 + 15             # 9:15
 PICK_AT = dtime(9, 16)
 EOD = dtime(15, 15)
 HISTORY = 60                    # days kept in the file
+MAX_MOVE = 20.0                 # % from yesterday's close: more than this is a split / bonus / bad close, not a loser
+LATE_PICK = dtime(9, 21)        # no 9:16 prices by now (server or check down, installed later): rank by today's open
+VERSION = 2                     # a state file of an older version is started again for today
 
 
 def _until() -> int:
@@ -88,21 +91,38 @@ def pct(ltp, ref):
         return None
 
 
-def rank_losers(snap: dict, lots: dict, n: int = 5) -> list:
-    """The F&O stocks most down from yesterday's close in one set of saved prices: [{symbol, chg, ltp}]."""
+def moves(snap: dict, lots: dict) -> list:
     prev, ltp = snap.get("prev") or {}, snap.get("ltp") or {}
     rows = [{"symbol": s, "chg": pct(ltp.get(s), prev.get(s)), "ltp": ltp.get(s)} for s in ltp if s in lots]
-    rows = [r for r in rows if r["chg"] is not None and r["chg"] < 0]
+    return [r for r in rows if r["chg"] is not None]
+
+
+def rank_losers(snap: dict, lots: dict, n: int = 5, max_move: float = MAX_MOVE) -> list:
+    """The F&O stocks most down from yesterday's close in one set of saved prices: [{symbol, chg, ltp}].
+    A move of more than max_move % either way is left out: that is a split, bonus or bad close, not a loser."""
+    rows = [r for r in moves(snap, lots) if -max_move <= r["chg"] < 0]
     return sorted(rows, key=lambda r: (r["chg"], r["symbol"]))[:n]
 
 
-def pick_snap(snapfile: dict, day: str) -> dict | None:
-    """The first saved set of prices at or after 9:16 today, with the day's previous closes, or None."""
-    if (snapfile or {}).get("date") != day:
+def odd_moves(snap: dict, lots: dict, max_move: float = MAX_MOVE) -> list:
+    return sorted(f"{r['symbol']} {r['chg']:+.1f}%" for r in moves(snap, lots) if abs(r["chg"]) > max_move)
+
+
+def pick_snap(snapfile: dict, day: str, now: datetime | None = None) -> dict | None:
+    """The prices the pick is made from: the Stock list's saved 9:16 prices (or its first saved prices from 9:16
+    to 9:20), with the previous closes as they were then. With none by 9:21 (the check or the server was down,
+    or the code was installed later), today's open prices instead. None: wait."""
+    sf = snapfile or {}
+    if sf.get("date") != day:
         return None
-    for s in snapfile.get("snaps") or []:
-        if s["t"][:10] == day and s["t"][11:16] >= PICK_AT.strftime("%H:%M"):
-            return {"t": s["t"], "ltp": s["ltp"], "prev": snapfile.get("prev") or {}}
+    s9 = sf.get("s916")
+    if s9 and s9.get("ltp"):
+        return {"t": s9["t"], "ltp": s9["ltp"], "prev": s9.get("prev") or sf.get("prev") or {}, "source": "9:16"}
+    for s in sf.get("snaps") or []:
+        if s["t"][:10] == day and "09:16" <= s["t"][11:16] <= "09:20":
+            return {"t": s["t"], "ltp": s["ltp"], "prev": sf.get("prev") or {}, "source": "9:16"}
+    if now is not None and now.time() >= LATE_PICK and sf.get("open"):
+        return {"t": f"{day} 09:15:00", "ltp": sf["open"], "prev": sf.get("prev") or {}, "source": "open"}
     return None
 
 
@@ -147,6 +167,15 @@ def exit_from(stock: list, opt: list, entry_min: str, stock_sl: float, lv: dict)
     return None
 
 
+def fair(q: dict) -> tuple[float, bool]:
+    """(price to use, last trade looks old): the last traded price, or the middle of bid and ask when the last
+    trade is outside the bid-ask (an old trade, as after a split) or missing."""
+    bid, ask, ltp = q.get("bid") or 0, q.get("ask") or 0, q.get("ltp") or 0
+    if bid > 0 and ask > 0 and not (bid <= ltp <= ask):
+        return round((bid + ask) / 2, 2), bool(ltp)
+    return (ltp if ltp > 0 else round((bid + ask) / 2, 2)), False
+
+
 def put_quote(chain: dict, strike: float | None = None, spot: float | None = None) -> dict | None:
     """{strike, bid, ask, ltp, sec_id, spot} of one put from a Dhan option chain: the strike given, or nearest spot."""
     oc = (chain or {}).get("oc") or {}
@@ -163,9 +192,13 @@ def put_quote(chain: dict, strike: float | None = None, spot: float | None = Non
             return None
         k, pe = hit[0]
     sid = pe.get("security_id")
-    return {"strike": k, "bid": float(pe.get("top_bid_price") or 0), "ask": float(pe.get("top_ask_price") or 0),
-            "ltp": float(pe.get("last_price") or 0), "sec_id": str(int(sid)) if sid else None,
-            "spot": float((chain or {}).get("last_price") or 0) or None}
+    q = {"strike": k, "bid": float(pe.get("top_bid_price") or 0), "ask": float(pe.get("top_ask_price") or 0),
+         "ltp": float(pe.get("last_price") or 0), "sec_id": str(int(sid)) if sid else None,
+         "spot": float((chain or {}).get("last_price") or 0) or None}
+    q["price"], q["stale"] = fair(q)
+    mid = (q["bid"] + q["ask"]) / 2
+    q["spread"] = round(100 * (q["ask"] - q["bid"]) / mid, 1) if q["bid"] > 0 and q["ask"] > 0 else None
+    return q
 
 
 def near_expiry(expiries, today: date) -> str | None:
@@ -216,7 +249,7 @@ def new_day(old: dict | None, day: str) -> dict:
     hist = list((old or {}).get("history") or [])
     if old and old.get("date") and old["date"] != day and old.get("pick"):
         hist = [h for h in hist if h.get("date") != old["date"]] + [summary_of(old)]
-    return {"date": day, "history": hist[-HISTORY:], "pick": None, "first": None, "candles": [], "signal": None,
+    return {"v": VERSION, "date": day, "history": hist[-HISTORY:], "pick": None, "first": None, "candles": [], "signal": None,
             "opt": None, "live": None, "opt_candles": [], "ticks": [], "result": None, "note": None,
             "puts": {}, "puts_time": None, "rule": {"until": _until(), "below": _below()}}
 
@@ -301,11 +334,12 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         st["puts_time"] = hm
 
     if now.time() < PICK_AT:
+        st["note"] = "the pick comes at 9:16, once the 9:15 candle has finished"
         return st
 
     # the pick, once
     if not st.get("pick"):
-        ps = pick_snap(snapfile, today)
+        ps = pick_snap(snapfile, today, now)
         if not ps:
             st["note"] = "waiting for the 9:16 Stock list prices"
             return st
@@ -316,9 +350,10 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
             return st
         sym = top[0]["symbol"]
         st["pick"] = {"symbol": sym, "sid": str(ids[sym]), "lot": int(lots[sym]), "chg": top[0]["chg"],
-                      "ltp": top[0]["ltp"], "prev": (ps["prev"] or {}).get(sym), "at": ps["t"][11:16], "top": top}
+                      "ltp": top[0]["ltp"], "prev": (ps["prev"] or {}).get(sym), "at": ps["t"][11:16], "top": top,
+                      "source": ps["source"], "odd": odd_moves(ps, lots)}
         st["note"] = None
-        say(f"  pick {sym} {top[0]['chg']}% at {ps['t'][11:16]}")
+        say(f"  pick {sym} {top[0]['chg']}% ({ps['source']} prices, {ps['t'][11:16]})")
     p = st["pick"]
     done = bool(st.get("result"))
 
@@ -352,46 +387,73 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         say(f"  {p['symbol']} option chain: {str(e)[:100]}")
     o = st.get("opt")
     spot = (chain or {}).get("last_price") or (fin[-1][4] if fin else p.get("ltp"))
+    got = {}
+
+    def put_candles(sid):
+        if sid not in got:
+            try:
+                got[sid] = opt_candles(sid) or []
+            except Exception as e:
+                got[sid] = []
+                say(f"  put 1-min candles: {str(e)[:100]}")
+        return got[sid]
+
+    # entry, once. On time (the check right after the signal candle): the live ask. Later (the check or the
+    # server was down, or the code was installed after the signal): the put's 1-minute open after the signal,
+    # at the strike nearest the stock's close then.
+    sig = st.get("signal")
+    if sig and not o and now.time() < EOD:
+        h0, m0 = int(sig["candle"][:2]), int(sig["candle"][3:])
+        entry_min = f"{h0 + (m0 + 1) // 60:02d}:{(m0 + 1) % 60:02d}"
+        late = hm > entry_min
+        qe = put_quote(chain, spot=sig["close"] if late else spot)
+        entry, when, how = None, hm, "ask"
+        if qe and late and qe["sec_id"]:
+            bars = [b for b in put_candles(qe["sec_id"]) if b[0] >= entry_min]
+            if bars:
+                entry, when, how = bars[0][1], bars[0][0], "1-min open (late start)"
+        if qe and entry is None and late:
+            st["note"] = (f"signal at {sig['candle']} came before this check could see it, and Dhan has no 1-minute "
+                          f"prices for the put after it, so no entry is shown")
+            qe = None
+        if qe and entry is None:
+            entry = qe["ask"] if qe["ask"] > 0 else qe["price"]
+        if qe and entry and entry > 0:
+            lv = levels(entry, p["lot"])
+            o = st["opt"] = {"strike": qe["strike"], "expiry": st.get("expiry"), "sec_id": qe["sec_id"], "lot": p["lot"],
+                             "entry": round(entry, 2), "entry_time": when, "entry_how": how,
+                             "stock_sl": st["first"]["high"], **lv}
+            say(f"  put {p['symbol']} {qe['strike']:g} PE x {p['lot']} at {entry} ({how} {when}): +1,000 at "
+                f"{lv['target']}, -1,000 at {lv['loss']}, stock SL {o['stock_sl']}")
+
     q = put_quote(chain, strike=o["strike"] if o else None, spot=None if o else spot)
     if q:
         st["live"] = {"at": hm, "strike": q["strike"], "bid": q["bid"], "ask": q["ask"], "ltp": q["ltp"],
+                      "price": q["price"], "stale": q["stale"], "spread": q["spread"],
                       "spot": q["spot"], "expiry": st.get("expiry"), "sec_id": q["sec_id"]}
         if o and o.get("entry"):
-            st["live"]["pnl"] = round((q["ltp"] - o["entry"]) * o["lot"])
-        st["ticks"] = (st.get("ticks") or []) + [[hm, q["ltp"]]]
-
-    # entry, once, at the first check after the signal
-    if st.get("signal") and not o and q and now.time() < EOD:
-        entry = q["ask"] if q["ask"] > 0 else q["ltp"]
-        if entry > 0:
-            lv = levels(entry, p["lot"])
-            o = st["opt"] = {"strike": q["strike"], "expiry": st.get("expiry"), "sec_id": q["sec_id"], "lot": p["lot"],
-                             "entry": round(entry, 2), "entry_time": hm, "stock_sl": st["first"]["high"], **lv}
-            st["live"]["pnl"] = round((q["ltp"] - o["entry"]) * o["lot"])
-            say(f"  put {p['symbol']} {q['strike']:g} PE x {p['lot']} at {entry}: +1,000 at {lv['target']}, "
-                f"-1,000 at {lv['loss']}, stock SL {o['stock_sl']}")
+            st["live"]["pnl"] = round((q["price"] - o["entry"]) * o["lot"])
+        ticks = [t for t in (st.get("ticks") or []) if len(t) < 3 or t[2] == q["strike"]]
+        st["ticks"] = ticks + [[hm, q["price"], q["strike"]]]
 
     # the put's 1-minute candles for the chart (before the signal: the strike nearest now)
     sid = (o or {}).get("sec_id") or (q or {}).get("sec_id")
     if sid:
-        try:
-            st["opt_candles"] = opt_candles(sid) or st.get("opt_candles") or []
-            st["opt_candles_sid"] = sid
-        except Exception as e:
-            say(f"  put 1-min candles: {str(e)[:100]}")
+        st["opt_candles"] = put_candles(sid)
+        st["opt_candles_sid"] = sid
 
     # where the rule's levels were hit
     if o and not done:
         ex = exit_from(fin, finished(st.get("opt_candles") or [], now), o["entry_time"], o["stock_sl"], o)
         if ex is None and q:
             if q["spot"] and q["spot"] > o["stock_sl"]:
-                ex = {"status": "SL_STOCK", "time": hm, "price": q["ltp"]}
-            elif q["ltp"] and q["ltp"] <= o["loss"]:
-                ex = {"status": "SL", "time": hm, "price": q["ltp"]}
+                ex = {"status": "SL_STOCK", "time": hm, "price": q["price"]}
+            elif q["price"] and q["price"] <= o["loss"]:
+                ex = {"status": "SL", "time": hm, "price": q["price"]}
             elif q["bid"] >= o["target"]:
                 ex = {"status": "TARGET", "time": hm, "price": q["bid"]}
             elif now.time() >= EOD:
-                ex = {"status": "EOD", "time": hm, "price": q["ltp"]}
+                ex = {"status": "EOD", "time": hm, "price": q["price"]}
         if ex:
             ex["pnl"] = round((ex["price"] - o["entry"]) * o["lot"])
             st["result"] = ex
@@ -419,7 +481,9 @@ def main(argv: list) -> None:
     env = T.read_env_file()
     api = DhanData(env.get("DHAN_CLIENT_ID", ""), env.get("DHAN_ACCESS_TOKEN", ""))
     old = _load(STATE_FILE)
-    st = old if (old or {}).get("date") == now.date().isoformat() else new_day(old, now.date().isoformat())
+    fresh = (old or {}).get("date") == now.date().isoformat() and (old or {}).get("v") == VERSION
+    st = old if fresh else new_day(old if (old or {}).get("v") == VERSION else
+                                   (old or {}) | {"pick": None}, now.date().isoformat())
     time.sleep(1.1)                      # the Stock list's quote call ran just before (1 request a second)
     st = check(api, st, now, _load(SNAP_FILE), SL.fno_lots(), option_table(),
                say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"))
