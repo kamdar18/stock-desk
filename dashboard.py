@@ -157,9 +157,10 @@ def vwap(bars: list) -> list:
 
 
 # ---------------------------------------------------------------- structure (pure)
-def analyze(bars: list, mode: str = "confirmed", k: int = SWING_K) -> dict:
+def analyze(bars: list, mode: str = "confirmed", k: int = SWING_K, max_age: int | None = None) -> dict:
     """Swings, BOS / CHoCH, order blocks and fair value gaps on finished candles. Index numbers point into `bars`.
-    mode "instant" adds the two-candle order blocks (see the module text)."""
+    mode "instant" adds the two-candle order blocks (see the module text). max_age (backtests over long history):
+    zones and swings older than this many candles stop being followed, as the board only looks at recent days."""
     n = len(bars)
     O = [b[1] for b in bars]
     H = [b[2] for b in bars]
@@ -189,6 +190,11 @@ def analyze(bars: list, mode: str = "confirmed", k: int = SWING_K) -> dict:
 
     for j in range(n):
         # zones formed earlier meet this candle
+        if max_age:
+            live_ob[:] = [z for z in live_ob if j - z["fi"] <= max_age]
+            live_fvg[:] = [g for g in live_fvg if j - g["fi"] <= max_age]
+            up_sw[:] = [x for x in up_sw if j - x["i"] <= max_age]
+            dn_sw[:] = [x for x in dn_sw if j - x["i"] <= max_age]
         for z in list(live_ob):
             if (z["dir"] > 0 and C[j] < z["bot"]) or (z["dir"] < 0 and C[j] > z["top"]):
                 z["break_i"] = j
