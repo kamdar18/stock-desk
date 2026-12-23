@@ -308,8 +308,17 @@ def zone_note(price: float, zones: list, what: str, live_key: str) -> str | None
             return f"Inside {'bullish' if z['dir'] > 0 else 'bearish'} {what}"
     z = min(live, key=lambda z: min(abs(price - z["bot"]), abs(price - z["top"])))
     if z["bot"] > price:
-        return f"{(z['bot'] / price - 1) * 100:.1f}% below {what}"
-    return f"{(price / z['top'] - 1) * 100:.1f}% above {what}"
+        d, word = (z["bot"] / price - 1) * 100, "below"
+    else:
+        d, word = (price / z["top"] - 1) * 100, "above"
+    return f"{d:.2f}% {word} {what}" if d < 1 else f"{d:.1f}% {word} {what}"
+
+
+def _when(t: str, today: str) -> str:
+    """'HH:MM' for today, 'DD Mon HH:MM' for an earlier day."""
+    if t[:10] == today:
+        return t[11:16]
+    return datetime.strptime(t[:10], "%Y-%m-%d").strftime("%d %b ") + t[11:16]
 
 
 def near_ob(price: float, obs: list, pct: float = 0.3) -> bool:
@@ -349,7 +358,7 @@ def card(sym: str, bars5: list, price: float, prev: float | None, opn: float | N
             "open": opn, "move": round(move, 2) if move is not None else None,
             "disp": round(move / adr, 2) if move is not None and adr else None, "adr": round(adr, 2) if adr else None,
             "side": (1 if move > 0 else -1 if move < 0 else 0) if move is not None else 0,
-            "tag": {"kind": ev["kind"], "dir": ev["dir"], "t": bars5[ev["i"]][0][11:16] if ev else None} if ev else None,
+            "tag": {"kind": ev["kind"], "dir": ev["dir"], "t": _when(bars5[ev["i"]][0], today)} if ev else None,
             "trend5": a["trend"], "trend15": a15["trend"], "support": s, "resist": r,
             "ob_note": zone_note(price, a["obs"], "OB", "break_i"), "fvg_note": zone_note(price, a["fvgs"], "FVG", "fill_i"),
             "liq_note": liq_note(liq), "near_ob": near_ob(price, a["obs"]) if price else False,

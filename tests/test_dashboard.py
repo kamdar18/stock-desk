@@ -106,6 +106,12 @@ def test_liquidity_before_todays_candles():
     assert [lv["name"] for lv in liq] == ["PDH", "PDL"] and liq[0]["swept"] is None
 
 
+def test_card_tag_names_the_day_of_an_older_break():
+    b = mk([100, 101, 102, 103, 105, 104, 103, 102, 101, 103, 106], day="2026-12-22") + mk([106, 106.1], day="2026-12-23")
+    c = DB.card("X", b, 106.2, 106, 106, 2.0, day="2026-12-23")
+    assert c["tag"]["t"] == "22 Dec 10:05"
+
+
 def test_levels_nearest_two_and_merged():
     a = {"swing_lo": [95.0, 98.0, 98.05], "swing_hi": [104.0, 110.0], "obs": [
         {"top": 101.0, "bot": 99.0, "break_i": None}, {"top": 120, "bot": 119, "break_i": 5}]}
@@ -119,6 +125,7 @@ def test_zone_notes():
     assert DB.zone_note(100, obs, "OB", "break_i") == "Inside bullish OB"
     fv = [{"dir": -1, "top": 104, "bot": 102, "fill_i": None}]
     assert DB.zone_note(100, fv, "FVG", "fill_i") == "2.0% below FVG"
+    assert DB.zone_note(100, [{"dir": 1, "top": 99.96, "bot": 99, "break_i": None}], "OB", "break_i") == "0.04% above OB"
     assert DB.zone_note(100, [{"dir": 1, "top": 98, "bot": 97, "fill_i": 3}], "FVG", "fill_i") is None
 
 
@@ -201,7 +208,7 @@ def test_build_end_to_end_without_dhan(tmp_path, monkeypatch):
     assert d["ready"] and d["bull"] == 1 and d["bear"] == 1 and d["odd"] == ["ODD"]
     up, dn = d["cards"]
     assert up["symbol"] == "UP" and up["side"] == 1 and up["rank"] == 1 and up["score"] == 99
-    assert up["disp"] == 1.62 and up["chg"] == 7.58 and up["tag"]["kind"] == "BOS"
+    assert up["disp"] == 1.62 and up["chg"] == 7.58 and up["tag"]["kind"] == "BOS" and up["tag"]["t"] == "10:05"
     assert dn["symbol"] == "DN" and dn["side"] == -1 and dn["lot"] == 200
     assert d["lead"] is None                  # Auto has 2 usable stocks (ODD left out), a sector needs 3
 
