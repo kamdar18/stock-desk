@@ -422,7 +422,8 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         h0, m0 = int(sig["candle"][:2]), int(sig["candle"][3:])
         entry_min = f"{h0 + (m0 + 1) // 60:02d}:{(m0 + 1) % 60:02d}"
         late = hm > entry_min
-        qe = put_quote(chain, spot=sig["close"] if late else spot)
+        ref = sig["close"] if late else spot              # the stock price the strike is chosen from
+        qe = put_quote(chain, spot=ref)
         entry, when, how = None, hm, "ask"
         if qe and late and qe["sec_id"]:
             bars = [b for b in put_candles(qe["sec_id"]) if b[0] >= entry_min]
@@ -436,11 +437,21 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
             entry = qe["ask"] if qe["ask"] > 0 else qe["price"]
         if qe and entry and entry > 0:
             lv = levels(entry, p["lot"])
+            bar = next((b for b in fin if b[0] == when), None)
+            stock_entry = bar[1] if late and bar else (qe["spot"] or ref)
             o = st["opt"] = {"strike": qe["strike"], "expiry": st.get("expiry"), "sec_id": qe["sec_id"], "lot": p["lot"],
                              "entry": round(entry, 2), "entry_time": when, "entry_how": how,
-                             "stock_sl": st["first"]["high"], **lv}
+                             "stock_sl": st["first"]["high"], "strike_ref": round(float(ref), 2) if ref else None,
+                             "strike_ref_at": sig["candle"] + " close" if late else hm,
+                             "stock_entry": round(float(stock_entry), 2) if stock_entry else None, **lv}
             say(f"  put {p['symbol']} {qe['strike']:g} PE x {p['lot']} at {entry} ({how} {when}): +1,000 at "
                 f"{lv['target']}, -1,000 at {lv['loss']}, stock SL {o['stock_sl']}")
+
+    if o and sig and "strike_ref" not in o:              # a put fixed by the older code: fill in what the card shows
+        bar = next((b for b in fin if b[0] == o["entry_time"]), None)
+        late_how = str(o.get("entry_how", "")).startswith("1-min")
+        o.update(strike_ref=sig["close"] if late_how else None, strike_ref_at=sig["candle"] + " close" if late_how else None,
+                 stock_entry=bar[1] if bar else None)
 
     q = put_quote(chain, strike=o["strike"] if o else None, spot=None if o else spot)
     if q:

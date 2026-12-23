@@ -1326,7 +1326,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 (function(){
   var tab=document.getElementById('tab-firstmin'); if(!tab)return;
   var body=document.getElementById('fmBody'), box=document.getElementById('fmBox'), msg=document.getElementById('fmMsg'), hist=document.getElementById('fmHist'), tm=document.getElementById('fmTime');
-  var which='put', chart=null, series=null, lines=[], last=null, timer=null, libLoading=false, drawnKey='';
+  var which='put', chart=null, series=null, lines=[], last=null, timer=null, libLoading=false, drawnKey='', fresh=false;
   function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
   function inr(x){return x==null?'–':(x<0?'-':'')+'₹'+Math.abs(Math.round(x)).toLocaleString('en-IN')}
   function px(x){return x==null?'–':(+x).toFixed(2)}
@@ -1353,8 +1353,9 @@ document.querySelectorAll('.tbl table').forEach(function(t){
       if(chart&&drawnKey!==key){chart.remove();chart=null;lines=[]}
       if(!chart){chart=LightweightCharts.createChart(box,{autoSize:true,layout:{background:{color:'transparent'},textColor:'#cbd5e1'},
         grid:{vertLines:{color:'#1e293b'},horzLines:{color:'#1e293b'}},rightPriceScale:{borderColor:'#334155'},timeScale:{borderColor:'#334155',timeVisible:true,secondsVisible:false}});
-        series=chart.addCandlestickSeries({upColor:'#22c55e',downColor:'#f43f5e',borderVisible:false,wickUpColor:'#22c55e',wickDownColor:'#f43f5e'});drawnKey=key}
+        series=chart.addCandlestickSeries({upColor:'#22c55e',downColor:'#f43f5e',borderVisible:false,wickUpColor:'#22c55e',wickDownColor:'#f43f5e'});drawnKey=key;fresh=true}
       series.setData(c.map(function(x){return {time:ts(day,x[0]),open:x[1],high:x[2],low:x[3],close:x[4]}}));
+      if(fresh){chart.timeScale().fitContent();fresh=false}
       lines.forEach(function(l){series.removePriceLine(l)});lines=[];
       var add=function(p,col,title,style){if(p!=null)lines.push(series.createPriceLine({price:+p,color:col,lineWidth:1,lineStyle:style,axisLabelVisible:true,title:title}))};
       var o=j.opt, f=j.first, m=[];
@@ -1390,6 +1391,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
           '<td data-l="Put price · bid / ask" class="r num">'+(lv?'<b>'+px(price)+'</b><span class="sub dim">'+px(lv.bid)+' / '+px(lv.ask)+'</span>':'–')+'</td>'+
           '<td data-l="Entry" class="r num">'+(o?px(o.entry)+'<span class="sub dim">'+esc(o.entry_time)+' '+esc(o.entry_how||'ask')+'</span>':'–')+'</td><td data-l="+₹1,000 at" class="r num pos">'+(o?px(o.target):'–')+'</td><td data-l="-₹1,000 at" class="r num neg">'+(o?px(o.loss):'–')+'</td>'+
           '<td data-l="Stock SL (9:15 high)" class="r num neg">'+(f?px(f.high):'–')+'</td><td data-l="P&amp;L" class="r num '+(lv&&lv.pnl>=0?'pos':'neg')+'">'+(lv&&lv.pnl!=null?inr(lv.pnl):'–')+'</td></tr></tbody></table></div>';
+        if(o){var step=1000/o.lot;h+='<div class="why mut" style="margin:0 0 8px">Stock at the signal ('+esc(s?s.candle:'')+' close): <b>'+px(s?s.close:null)+'</b> · stock at entry ('+esc(o.entry_time)+'): <b>'+px(o.stock_entry)+'</b> · strike '+(+o.strike)+' = the strike nearest the stock '+px(o.strike_ref)+(o.strike_ref_at?' ('+esc(o.strike_ref_at)+')':'')+'.<br>1 lot = '+o.lot+' qty, so a ₹1 move in the put is ₹'+o.lot.toLocaleString('en-IN')+'; ₹1,000 profit or loss is a move of only '+step.toFixed(2)+' in the put ('+px(o.entry)+' → '+px(o.target)+' / '+px(o.loss)+').</div>'}
         if(lv&&(lv.stale||(lv.spread!=null&&lv.spread>5)))h+='<div class="why mut" style="margin:0 0 8px">'+(lv.stale?'The last trade ('+px(lv.ltp)+') is outside the bid / ask, so it is an old price: the middle of bid and ask is shown. ':'')+(lv.spread!=null&&lv.spread>5?'Bid / ask gap is '+lv.spread+'%: few trades in this put, a fill can be far from this price.':'')+'</div>';
       }
       if(s&&!o&&j.note)h+='<div class="why mut" style="margin:0 0 8px">'+esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'.</div>';

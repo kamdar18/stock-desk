@@ -120,7 +120,7 @@ def test_check_full_day():
     assert st["signal"]["candle"] == "09:17"
     o = st["opt"]
     assert o["entry"] == 34.7 and o["entry_time"] == "09:18" and o["target"] == 39.7 and o["loss"] == 29.7
-    assert o["stock_sl"] == 2525 and o["sec_id"] == "555"
+    assert o["stock_sl"] == 2525 and o["sec_id"] == "555" and o["strike_ref"] == 2506.0 and o["stock_entry"] == 2506.0
     opt = [["09:18", 34.7, 38, 34, 37], ["09:19", 37, 40.3, 36.5, 40.1]]
     stock += [["09:18", 2490, 2499, 2485, 2491], ["09:19", 2491, 2492, 2480, 2482]]
     st = run(st, datetime(2026, 12, 23, 9, 20, 2), api, stock, opt)
@@ -203,6 +203,7 @@ def test_late_start_entry_from_put_candle_open():
     o = st["opt"]
     assert st["signal"]["candle"] == "09:17" and o["strike"] == 2500.0               # strike nearest 2490, not 2520 now
     assert o["entry"] == 34.0 and o["entry_time"] == "09:18" and o["entry_how"].startswith("1-min open")
+    assert o["strike_ref"] == 2490 and o["strike_ref_at"] == "09:17 close" and o["stock_entry"] == 2490
 
 
 def test_late_start_without_put_candles_shows_no_entry():
