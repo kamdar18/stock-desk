@@ -792,11 +792,12 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .dbc .big{font-size:20px;font-weight:800;letter-spacing:-.02em;margin-top:2px}
 .dbc .sub{font-size:11.5px;color:var(--mut)}
 .dbsr{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:11px;margin-top:5px}.dbsr span{color:var(--dim)}
-.dbmodal{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;overflow-y:auto;overflow-x:hidden}
+.dbmodal{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .dbmodal.on{display:block}.dbpanel{max-width:1200px;margin:0 auto;padding:14px 16px 30px;overflow-x:hidden}
 .dbpanel .seg{flex-wrap:wrap;max-width:100%}.dbpanel .seg button{white-space:normal}.dbpanel .slctl{gap:8px}
 .dblevels{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:3px 12px;font-size:12px;margin-top:8px}
 .dbmh{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.dbmh .sym{font-size:22px}
+.dbbar{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;gap:8px;padding:10px 0;margin:-14px 0 6px;background:var(--bg);border-bottom:1px solid var(--line)}
 .dbopt{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0;font-size:13px}
 .dbopt .seg button{min-height:34px;padding:6px 10px}
 .dbchips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.dbchips button{cursor:pointer;font:600 12px Inter,sans-serif;padding:6px 10px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--mut)}
@@ -806,7 +807,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .dblog{display:flex;gap:6px;overflow-x:auto;margin-top:8px;padding-bottom:4px}.dblog button{flex:0 0 auto;cursor:pointer;font:500 12px Inter,sans-serif;padding:6px 10px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 .dblog button b{color:var(--acc2);margin-right:4px}
 @media(max-width:900px){.dbmain{grid-template-columns:1fr;gap:12px}.dbflow{display:none}.dbsecs{max-height:180px}}
-@media(max-width:700px){.dbpanel .seg button{padding:7px 9px;font-size:12px;min-height:34px}.dbchips button{padding:5px 9px;font-size:11.5px}.dbopt .seg button{font-size:11.5px}.dbgrid{grid-template-columns:1fr 1fr;gap:6px}.dbc{padding:8px}.dbc .big{font-size:17px}.dbsr{grid-template-columns:1fr}.dbpanel{padding:10px}.dbbox{height:58vh}}
+@media(max-width:700px){.dbpanel .seg button{padding:7px 9px;font-size:12px;min-height:34px}.dbchips button{padding:5px 9px;font-size:11.5px}.dbopt .seg button{font-size:11.5px}.dbgrid{grid-template-columns:1fr 1fr;gap:6px}.dbc{padding:8px}.dbc .big{font-size:17px}.dbsr{grid-template-columns:1fr}.dbpanel{padding:10px}.dbbox{height:52vh;min-height:300px}}
 @media(max-width:700px){
  .wrap{padding:0 14px}.bar{padding:10px 14px}.brand small{display:none}
  .actions{width:100%;display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:6px}.actions form,.actions .btn{width:100%}.actions .btn{justify-content:center;padding:8px 6px}
@@ -1035,7 +1036,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div></div>
 <p class="dim" style="font-size:12px;margin-top:14px">Rank: move since today's open ÷ the stock's average daily high-low of the last 50 days (the opening gap does not count). Score 99 = moved most on its side; #2 of 110 = its place there. Swing = a high above the 3 candles before and after (low: mirror). BOS = a close beyond the last swing; CHoCH = a break against the previous one. Order block (Confirmed) = the last opposite-colour candle before a break; tested = price came back in, broken = a close through its far side. FVG = 3 candles in one session where the 3rd does not overlap the 1st. FVG counts only when the middle candle is at least 1.5x the 20-candle average range and the gap at least 0.3x it. Liquidity = yesterday's high / low, the first 15 minutes' range and the first hour's (9:15-10:15); swept = a wick through and a close back. Volume profile = an estimate from candle volume (POC = price with most volume, value area = 70% of it), not every trade. OI label = stock future's open interest since the day's first reading (9:16) with its price move: long buildup, short covering, short buildup or long unwinding (under 0.5% change: none). Deliv = NSE delivery % of the last published day against its 20-day average (marked when 1.5x or more). 52w = at or within 2% of the 52-week high. S1/S2, R1/R2 = nearest of these levels and the unbroken swings. Top 20 each side get fresh 5-minute candles every minute; the rest use the Stock list's candles (up to 15 minutes old) with the live price. Not advice; no orders.</p>
 <div class="dbmodal" id="dbModal"><div class="dbpanel">
-<div class="dbmh"><div id="dbHead"></div><button class="btn" type="button" id="dbClose">Close ✕</button></div>
+<div class="dbbar"><button class="btn" type="button" id="dbBack">← Back to board</button><button class="btn" type="button" id="dbClose" aria-label="Close chart">✕</button></div>
+<div class="dbmh"><div id="dbHead"></div></div>
 <div class="dbopt" id="dbOpt"></div>
 <div class="slctl" style="margin:6px 0"><div class="seg" id="dbTf"><button type="button" data-tf="1m">1m</button><button type="button" data-tf="3m">3m</button><button type="button" data-tf="5m" class="on">5m</button><button type="button" data-tf="15m">15m</button><button type="button" data-tf="1H">1H</button><button type="button" data-tf="D">D</button></div>
 <div class="seg" id="dbValid"><button type="button" data-v="near" class="on">Near price</button><button type="button" data-v="valid">Valid only</button><button type="button" data-v="all">All</button></div>
@@ -1791,7 +1793,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     lib(function(){
       if(!chart){
         chart=LightweightCharts.createChart(box,{autoSize:true,layout:{background:{color:'transparent'},textColor:'#cbd5e1'},grid:{vertLines:{color:'#1e293b'},horzLines:{color:'#1e293b'}},
-          rightPriceScale:{borderColor:'#334155'},timeScale:{borderColor:'#334155',timeVisible:true,secondsVisible:false},crosshair:{mode:0}});
+          rightPriceScale:{borderColor:'#334155'},timeScale:{borderColor:'#334155',timeVisible:true,secondsVisible:false},crosshair:{mode:0},
+          handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true}});
         cs=chart.addCandlestickSeries({upColor:'#22c55e',downColor:'#f43f5e',borderVisible:false,wickUpColor:'#22c55e',wickDownColor:'#f43f5e'});
         vs=chart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'',lastValueVisible:false,priceLineVisible:false});
         chart.priceScale('').applyOptions({scaleMargins:{top:0.82,bottom:0}});
@@ -1827,10 +1830,19 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function openChart(sym,fut){
     cv.sym=sym; cv.fut=fut; C=null; oi=null; fitted=false; if(chart){chart.remove();chart=null;ov=null}
     head.innerHTML='<div class="sym">'+esc(fut?sym+' FUT':sym)+'</div>'; optEl.innerHTML=''; logEl.innerHTML='';
-    modal.classList.add('on'); document.body.style.overflow='hidden'; tfBtns(); getChart(false);
+    modal.classList.add('on'); modal.scrollTop=0; document.body.style.overflow='hidden'; tfBtns(); getChart(false);
+    // the phone's back button closes the chart: one history entry while it is open
+    try{if(!(history.state&&history.state.dbChart))history.pushState({dbChart:1},'',location.href)}catch(e){}
   }
-  function closeChart(){modal.classList.remove('on');document.body.style.overflow='';clearTimeout(ctimer);clearTimeout(otimer)}
+  function shut(){modal.classList.remove('on');document.body.style.overflow='';clearTimeout(ctimer);clearTimeout(otimer)}
+  function closeChart(){
+    if(!modal.classList.contains('on'))return;
+    var st=null; try{st=history.state}catch(e){}
+    if(st&&st.dbChart){history.back()}else{shut()}       // back() fires popstate, which shuts it
+  }
+  window.addEventListener('popstate',function(){if(modal.classList.contains('on'))shut()});
   document.getElementById('dbClose').onclick=closeChart;
+  document.getElementById('dbBack').onclick=closeChart;
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&modal.classList.contains('on'))closeChart()});
   [].forEach.call(document.querySelectorAll('#dbTf button'),function(b){b.onclick=function(){cv.tf=b.dataset.tf;tfBtns();fitted=false;getChart(false)}});
   [].forEach.call(document.querySelectorAll('#dbValid button'),function(b){b.onclick=function(){cv.show=b.dataset.v;[].forEach.call(document.querySelectorAll('#dbValid button'),function(x){x.classList.toggle('on',x===b)});sched()}});
