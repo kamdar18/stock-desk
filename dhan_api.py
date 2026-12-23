@@ -88,6 +88,29 @@ class DhanData:
                         out[(seg, str(sid))]["open"] = float(opn)
         return out
 
+    def oi_quotes(self, fno_ids=(), bse_fno_ids=()) -> dict:
+        """{(segment, security_id_str): {"ltp", "prev_close", "oi"}} for F&O contracts (open interest), from the
+        full market quote, up to 1000 ids per segment."""
+        body = {}
+        for seg, ids in (("NSE_FNO", fno_ids), ("BSE_FNO", bse_fno_ids)):
+            ids = [int(x) for x in ids if str(x).strip().isdigit()][:1000]
+            if ids:
+                body[seg] = ids
+        if not body:
+            return {}
+        with DhanData._quote_lock:
+            self._wait("_last_quote", 1.05)
+            j = self._post("/marketfeed/quote", body)
+        out = {}
+        for seg, rows in ((j.get("data") or {}).items()):
+            for sid, v in (rows or {}).items():
+                v = v or {}
+                if v.get("last_price"):
+                    prev = (v.get("ohlc") or {}).get("close")
+                    out[(seg, str(sid))] = {"ltp": float(v["last_price"]), "prev_close": float(prev) if prev else None,
+                                            "oi": float(v["oi"]) if v.get("oi") is not None else None}
+        return out
+
     # ------------------------------------------------------------ option chain
     def _oc(self, path: str, body: dict) -> dict:
         with DhanData._oc_lock:

@@ -80,6 +80,8 @@ cat > /etc/cron.d/stockdesk <<EOF
 * 9-15 * * 1-5 stock $APP/run_live.sh
 * 9-15 * * 1-5 stock $APP/run_breakoutpaper.sh
 * 9-15 * * 1-5 stock $APP/run_dash.sh
+30 19 * * 1-5 stock $APP/run_dash.sh delivery
+5 9 * * 1-5 stock $APP/run_dash.sh delivery
 1,16,31,46 9-15 * * 1-5 stock $APP/run_frames.sh
 0 9 * * 6 stock $APP/run_weekly.sh
 EOF

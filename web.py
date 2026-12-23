@@ -1031,14 +1031,14 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="dbchips" style="margin:0"><button type="button" id="dbNear">Near an order block</button></div><span class="mut" id="dbSec" style="font-size:12.5px"></span></div>
 <div id="dbCards"></div>
 </div></div>
-<p class="dim" style="font-size:12px;margin-top:14px">Rank: move since today's open ÷ the stock's average daily high-low of the last 50 days (the opening gap does not count). Score 99 = moved most on its side; #2 of 110 = its place there. Swing = a high above the 3 candles before and after (low: mirror). BOS = a close beyond the last swing; CHoCH = a break against the previous one. Order block (Confirmed) = the last opposite-colour candle before a break; tested = price came back in, broken = a close through its far side. FVG = 3 candles in one session where the 3rd does not overlap the 1st. Liquidity = yesterday's high / low and the first 15 minutes' range; swept = a wick through and a close back. S1/S2, R1/R2 = nearest of these levels and the unbroken swings. Top 20 each side get fresh 5-minute candles every minute; the rest use the Stock list's candles (up to 15 minutes old) with the live price. Not advice; no orders.</p>
+<p class="dim" style="font-size:12px;margin-top:14px">Rank: move since today's open ÷ the stock's average daily high-low of the last 50 days (the opening gap does not count). Score 99 = moved most on its side; #2 of 110 = its place there. Swing = a high above the 3 candles before and after (low: mirror). BOS = a close beyond the last swing; CHoCH = a break against the previous one. Order block (Confirmed) = the last opposite-colour candle before a break; tested = price came back in, broken = a close through its far side. FVG = 3 candles in one session where the 3rd does not overlap the 1st. FVG counts only when the middle candle is at least 1.5x the 20-candle average range and the gap at least 0.3x it. Liquidity = yesterday's high / low, the first 15 minutes' range and the first hour's (9:15-10:15); swept = a wick through and a close back. Volume profile = an estimate from candle volume (POC = price with most volume, value area = 70% of it), not every trade. OI label = stock future's open interest since the day's first reading (9:16) with its price move: long buildup, short covering, short buildup or long unwinding (under 0.5% change: none). Deliv = NSE delivery % of the last published day against its 20-day average (marked when 1.5x or more). 52w = at or within 2% of the 52-week high. S1/S2, R1/R2 = nearest of these levels and the unbroken swings. Top 20 each side get fresh 5-minute candles every minute; the rest use the Stock list's candles (up to 15 minutes old) with the live price. Not advice; no orders.</p>
 <div class="dbmodal" id="dbModal"><div class="dbpanel">
 <div class="dbmh"><div id="dbHead"></div><button class="btn" type="button" id="dbClose">Close ✕</button></div>
 <div class="dbopt" id="dbOpt"></div>
 <div class="slctl" style="margin:6px 0"><div class="seg" id="dbTf"><button type="button" data-tf="1m">1m</button><button type="button" data-tf="3m">3m</button><button type="button" data-tf="5m" class="on">5m</button><button type="button" data-tf="15m">15m</button><button type="button" data-tf="1H">1H</button><button type="button" data-tf="D">D</button></div>
 <div class="seg" id="dbValid"><button type="button" data-v="1" class="on">Valid only</button><button type="button" data-v="0">All</button></div>
 <div class="seg" id="dbMode"><button type="button" data-m="confirmed" class="on">Confirmed</button><button type="button" data-m="instant">Instant</button></div></div>
-<div class="dbchips" id="dbLayers"><button type="button" data-k="ob" class="on">Order blocks</button><button type="button" data-k="fvg" class="on">Fair value gaps</button><button type="button" data-k="st" class="on">Structure</button><button type="button" data-k="liq" class="on">Liquidity</button><button type="button" data-k="vwap">VWAP</button></div>
+<div class="dbchips" id="dbLayers"><button type="button" data-k="ob" class="on">Order blocks</button><button type="button" data-k="fvg" class="on">Fair value gaps</button><button type="button" data-k="st" class="on">Structure</button><button type="button" data-k="liq" class="on">Liquidity</button><button type="button" data-k="vwap">VWAP</button><button type="button" data-k="vp" class="on">Volume profile</button></div>
 <div class="dbbox" id="dbBox"></div>
 <div class="mut" id="dbMsg" style="font-size:12.5px;margin-top:6px"></div>
 <div class="dblog" id="dbLog"></div>
@@ -1576,13 +1576,20 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function tag(t){if(!t)return '';return '<span class="dbt '+(t.dir>0?'g':'r')+'" title="last break on 5-minute candles at '+esc(t.t)+'">'+esc(t.kind)+(t.dir>0?' ↑':' ↓')+'</span>'}
   function vols(v){if(!v||!v.length)return '';var m=Math.max.apply(null,v.map(function(x){return x[0]}))||1;
     return '<div class="dbvol">'+v.map(function(x){return '<i class="'+(x[1]<0?'r':'')+'" style="height:'+Math.max(4,Math.round(x[0]/m*100))+'%"></i>'}).join('')+'</div>'}
-  function notes(c){return [c.ob_note,c.fvg_note,c.liq_note].filter(Boolean).map(esc).join(' · ')}
+  function notes(c){return [c.ob_note,c.fvg_note,c.ib_note,c.vp_note,c.liq_note].filter(Boolean).map(esc).join(' · ')}
+  function extra(c){
+    var h=[], o=c.oi, w=c.w52, d=c.deliv;
+    if(o&&o.label)h.push('<span class="dbt '+(/Long buildup|Short covering/.test(o.label)?'g':'r')+'" title="open interest '+(o.chg>0?'+':'')+o.chg+'% since '+esc(o.since||'')+'">'+esc(o.label)+'</span>');
+    if(w)h.push('<span class="dbt g" title="52-week high '+n2(w.high)+'">'+(w.new?'52w high':(w.below.toFixed(1)+'% under 52w high'))+'</span>');
+    if(d)h.push('<span class="dbt'+(d.high?' g':'')+'" title="NSE delivery % on '+esc(d.date)+(d.avg!=null?', 20-day average '+d.avg+'%':'')+'">Deliv '+Math.round(d.pct)+'%'+(d.avg!=null?' (avg '+Math.round(d.avg)+'%)':'')+'</span>');
+    return h.length?'<div class="r1" style="margin-top:4px;gap:4px">'+h.join('')+'</div>':'';
+  }
   function hm(){var d=new Date();return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)+':'+('0'+d.getSeconds()).slice(-2)}
   setInterval(function(){if(D&&D.open)clock.textContent='LIVE · '+hm()},1000);
   function futs(){
     var f=(D&&D.futures)||[];
     futEl.innerHTML=f.length?f.map(function(x){return '<div class="dbf" data-s="'+esc(x.symbol)+'" data-f="1"><div class="r1"><span class="nm">'+esc(x.name||x.symbol)+'</span><span class="'+cls(x.chg)+' num">'+sg(x.chg)+'</span><span class="px num">'+n2(x.ltp)+'</span></div>'+
-      '<div class="r1" style="margin-top:3px;justify-content:flex-start;gap:6px">'+tag(x.tag)+'<span class="dim" style="font-size:11px">expiry '+esc(x.expiry||'')+'</span></div>'+vols(x.vols)+'<div class="dbnote">'+notes(x)+'</div></div>'}).join(''):'<div class="dim" style="font-size:12.5px">Index futures show here in market hours.</div>';
+      '<div class="r1" style="margin-top:3px;justify-content:flex-start;gap:6px">'+tag(x.tag)+'<span class="dim" style="font-size:11px">expiry '+esc(x.expiry||'')+'</span></div>'+extra(x)+vols(x.vols)+'<div class="dbnote">'+notes(x)+'</div></div>'}).join(''):'<div class="dim" style="font-size:12.5px">Index futures show here in market hours.</div>';
   }
   function spark(){
     var L=D.lines||{}, t=L.times||[], lines=L.lines||{}, W=270, H=110, all=[];
@@ -1613,7 +1620,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     return '<div class="dbc '+(g?'':'r')+(lead?' lead':'')+'" data-s="'+esc(c.symbol)+'"><div class="r1"><b>'+esc(c.symbol)+'</b><span class="dbb '+(g?'':'r')+'">'+(g?'Bullish ':'Bearish ')+(c.score||'')+'</span>'+tag(c.tag)+'</div>'+
       '<div class="big num '+cls(c.chg)+'">'+sg(c.chg)+'</div><div class="sub num">'+n2(c.ltp)+' <span class="'+cls(c.chg_rs)+'">'+(c.chg_rs>0?'+':'')+n2(c.chg_rs)+'</span>'+(c.rank?' · #'+c.rank+' of '+c.of:'')+(c.disp!=null?' · '+Math.abs(c.disp).toFixed(2)+'x range':'')+'</div>'+
       '<div class="dbsr num"><div><span>S1</span> '+n2((c.support||[])[0])+'</div><div><span>R1</span> '+n2((c.resist||[])[0])+'</div><div><span>S2</span> '+n2((c.support||[])[1])+'</div><div><span>R2</span> '+n2((c.resist||[])[1])+'</div></div>'+
-      '<div class="dbnote">'+notes(c)+'</div>'+vols(c.vols)+'</div>';
+      extra(c)+'<div class="dbnote">'+notes(c)+'</div>'+vols(c.vols)+'</div>';
   }
   function pick(){
     var cs=D.cards||[];
@@ -1673,7 +1680,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
 
   // ---------------- chart view
   var modal=document.getElementById('dbModal'), box=document.getElementById('dbBox'), head=document.getElementById('dbHead'), optEl=document.getElementById('dbOpt'), msg=document.getElementById('dbMsg'), logEl=document.getElementById('dbLog');
-  var cv={sym:null,fut:false,tf:'5m',valid:true,mode:'confirmed',layers:{ob:true,fvg:true,st:true,liq:true,vwap:false}}, C=null, chart=null, cs=null, vs=null, ws=null, ov=null, ctimer=null, fitted=false, libLoading=false, oi=null, otimer=null;
+  var cv={sym:null,fut:false,tf:'5m',valid:true,mode:'confirmed',layers:{ob:true,fvg:true,st:true,liq:true,vwap:false,vp:true}}, C=null, chart=null, cs=null, vs=null, ws=null, ov=null, ctimer=null, fitted=false, libLoading=false, oi=null, otimer=null;
   function lib(cb){
     if(window.LightweightCharts)return cb();
     if(libLoading)return setTimeout(function(){lib(cb)},200);
@@ -1686,7 +1693,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function headHtml(){
     var i=(C&&C.info)||{}, g=i.side>0;
     return '<div class="sym">'+esc(cv.fut?(i.name||cv.sym+' FUT'):cv.sym)+'</div><div class="sec">'+esc(i.sector||(cv.fut?'Index future':''))+(i.rank?' · <span class="'+(g?'pos':'neg')+'">'+(g?'Bullish':'Bearish')+' #'+i.rank+' of '+i.of+'</span>':'')+'</div>'+
-      '<div class="num" style="margin-top:4px"><b>'+n2(i.ltp!=null?i.ltp:C&&C.last_close)+'</b> <span class="'+cls(i.chg)+'">'+sg(i.chg)+(i.chg_rs!=null?' · '+(i.chg_rs>0?'+':'')+n2(i.chg_rs):'')+'</span></div>';
+      '<div class="num" style="margin-top:4px"><b>'+n2(i.ltp!=null?i.ltp:C&&C.last_close)+'</b> <span class="'+cls(i.chg)+'">'+sg(i.chg)+(i.chg_rs!=null?' · '+(i.chg_rs>0?'+':'')+n2(i.chg_rs):'')+'</span></div>'+extra(i);
   }
   function optHtml(){
     var o=C&&C.options; if(!o||!o.strikes||!o.strikes.length){optEl.innerHTML='';return}
@@ -1740,6 +1747,16 @@ document.querySelectorAll('.tbl table').forEach(function(t){
       var y=Y(l.p); if(y==null)return; g.strokeStyle=l.swept?'#64748b':'#22d3ee'; g.setLineDash([2,4]); g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); g.setLineDash([]);
       var t=l.name+' '+l.p.toFixed(2)+(l.swept?' swept '+l.swept:''); g.fillStyle=g.strokeStyle; g.fillText(t,W-g.measureText(t).width-6,y-12);
     });
+    var P=C.profile;
+    if(cv.layers.vp&&P&&P.rows&&P.rows.length){
+      var mx=Math.max.apply(null,P.rows)||1, bw=W*0.18;
+      P.rows.forEach(function(v,k){var y1=Y(P.low+(k+1)*P.step),y2=Y(P.low+k*P.step); if(y1==null||y2==null)return;
+        var inside=P.low+(k+0.5)*P.step>=P.val&&P.low+(k+0.5)*P.step<=P.vah; g.fillStyle=inside?'rgba(148,163,184,.32)':'rgba(148,163,184,.14)';
+        g.fillRect(W-v/mx*bw,y1,v/mx*bw,Math.max(1,y2-y1-1))});
+      [['POC',P.poc,'#facc15',[]],['VAH',P.vah,'#94a3b8',[4,3]],['VAL',P.val,'#94a3b8',[4,3]]].forEach(function(l){
+        var y=Y(l[1]); if(y==null)return; g.strokeStyle=l[2]; g.setLineDash(l[3]); g.beginPath(); g.moveTo(W-bw,y); g.lineTo(W,y); g.stroke(); g.setLineDash([]);
+        g.fillStyle=l[2]; g.fillText(l[0]+' '+l[1].toFixed(2),W-bw-g.measureText(l[0]+' '+l[1].toFixed(2)).width-4,y-6)});
+    }
     g.restore();
   }
   var raf=0; function sched(){cancelAnimationFrame(raf);raf=requestAnimationFrame(drawOv)}
