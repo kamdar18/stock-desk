@@ -54,7 +54,7 @@ EOD = dtime(15, 15)
 HISTORY = 60                    # days kept in the file
 MAX_MOVE = 20.0                 # % from yesterday's close: more than this is a split / bonus / bad close, not a loser
 LATE_PICK = dtime(9, 21)        # no 9:16 prices by now (server or check down, installed later): rank by today's open
-VERSION = 2                     # a state file of an older version is started again for today
+VERSION = 3                     # a state file of an older version is started again for today
 
 
 def _until() -> int:
@@ -122,8 +122,8 @@ def odd_moves(snap: dict, lots: dict, max_move: float = MAX_MOVE) -> list:
 
 def pick_snap(snapfile: dict, day: str, now: datetime | None = None) -> dict | None:
     """The prices the pick is made from: the Stock list's saved 9:16 prices (or its first saved prices from 9:16
-    to 9:20), with the previous closes as they were then. With none by 9:21 (the check or the server was down,
-    or the code was installed later), today's open prices instead. None: wait."""
+    to 9:20), with the previous closes as they were then. With none (the check or the server was down, or the
+    code was installed later), no pick that day (Hardik, 23 Dec). None: no pick (yet)."""
     sf = snapfile or {}
     if sf.get("date") != day:
         return None
@@ -133,8 +133,6 @@ def pick_snap(snapfile: dict, day: str, now: datetime | None = None) -> dict | N
     for s in sf.get("snaps") or []:
         if s["t"][:10] == day and "09:16" <= s["t"][11:16] <= "09:20":
             return {"t": s["t"], "ltp": s["ltp"], "prev": sf.get("prev") or {}, "source": "9:16"}
-    if now is not None and now.time() >= LATE_PICK and sf.get("open"):
-        return {"t": f"{day} 09:15:00", "ltp": sf["open"], "prev": sf.get("prev") or {}, "source": "open"}
     return None
 
 
@@ -353,7 +351,9 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     if not st.get("pick"):
         ps = pick_snap(snapfile, today, now)
         if not ps:
-            st["note"] = "waiting for the 9:16 Stock list prices"
+            st["note"] = ("waiting for the 9:16 Stock list prices" if now.time() < LATE_PICK else
+                          "no 9:16 Stock list prices were saved today, so no pick today; it starts again at 9:16 "
+                          "on the next market day")
             return st
         board = list_losers(ps, snapfile, lots, n=12)          # the Stock list's Declines column, in its order
         top = [r for r in board if r["chg"] >= -MAX_MOVE][:5]

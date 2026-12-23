@@ -166,14 +166,13 @@ def test_odd_move_left_out_like_a_split():
     assert FM.odd_moves(snap, lots) == ["BOSCHLTD -94.3%"]
 
 
-def test_pick_prices_916_kept_then_open_fallback():
+def test_pick_prices_916_kept_no_open_fallback():
     sf = snapfile()
     sf["snaps"] = [{"t": "2026-12-23 11:25:00", "ltp": {"SRF": 2500.0}}]          # only late prices left
-    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 9, 17)) is None          # wait for 9:16 prices
-    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25)) is None         # no open prices either
     sf["open"] = {"SRF": 2530.0}
-    ps = FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25))
-    assert ps["source"] == "open" and ps["ltp"] == {"SRF": 2530.0}
+    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25)) is None         # no pick from open prices
+    st = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 11, 25), sf, LOTS, {}, say=lambda m: None)
+    assert st["pick"] is None and "no pick today" in st["note"]
     sf["s916"] = {"t": "2026-12-23 09:16:03", "ltp": {"SRF": 2506.0}, "prev": {"SRF": 2584.0}}
     ps = FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 11, 25))
     assert ps["source"] == "9:16" and ps["t"].endswith("09:16:03")
@@ -224,7 +223,7 @@ def test_late_saved_916_prices_are_not_used():
     sf = snapfile()
     sf["snaps"], sf["open"] = [], {"SRF": 2530.0}
     sf["s916"] = {"t": "2026-12-23 12:15:04", "ltp": {"SRF": 2500.0}, "prev": {"SRF": 2584.0}}
-    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 12, 20))["source"] == "open"
+    assert FM.pick_snap(sf, DAY, datetime(2026, 12, 23, 12, 20)) is None
 
 
 def test_pick_is_the_stock_lists_declines_no1():
