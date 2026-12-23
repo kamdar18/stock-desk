@@ -43,6 +43,8 @@ volume traded at the ask ("buyers %"), which needs a tick-by-tick feed, and pre-
     python dashboard.py           # one update (cron every minute in market hours, via run_dash.sh)
     python dashboard.py --force   # one update even outside market hours
     python dashboard.py --no-fetch   # no Dhan candle calls (when the 15-minute Stock list job is running)
+    python dashboard.py --close      # the last session's board, after the market shuts (run_daily.sh, or the
+                                     # website when the saved board is older than the last saved prices)
 """
 from __future__ import annotations
 
@@ -598,7 +600,18 @@ def refresh(api, syms: list, ids: dict, day: date, say=print) -> int:
 
 
 # ---------------------------------------------------------------- one update
-def build(now: datetime, api=None, fetch: bool = True, say=print) -> dict:
+def fut_close(bars: list, day: str) -> tuple:
+    """(last price, previous close, open) of `day` from a future's 5-minute candles; Nones when `day` is missing."""
+    tb = [b for b in bars if b[0][:10] == day]
+    pb = [b for b in bars if b[0][:10] < day]
+    if not tb:
+        return None, None, None
+    return tb[-1][4], (pb[-1][4] if pb else None), tb[0][1]
+
+
+def build(now: datetime, api=None, fetch: bool = True, say=print, close: bool = False) -> dict:
+    """The board. close=True: the last session's board after the market has shut (saved prices and candles, the
+    futures from their candles), labelled as the last session; no fresh stock candles are fetched."""
     import stock_list as SL
     snap = _load(SNAP_FILE) or {}
     if not snap.get("snaps"):
@@ -623,7 +636,7 @@ def build(now: datetime, api=None, fetch: bool = True, say=print) -> dict:
     top = [s for _, s in pre[-FETCH_N:]] + [s for _, s in pre[:FETCH_N]]
     ids = {v: k for k, v in (snap.get("ids") or {}).items()}
     fetched = 0
-    live_day = day == now.date().isoformat()
+    live_day = day == now.date().isoformat() and not close
     if fetch and api is not None and live_day:
         fetched = refresh(api, top, ids, now.date(), say=say)
     cards, odd, closes = [], [], {}
@@ -664,11 +677,16 @@ def build(now: datetime, api=None, fetch: bool = True, say=print) -> dict:
     for name, f in fut_ids.items():
         v = q.get((f["seg"], f["id"])) or {}
         bars = []
-        if api is not None and fetch and live_day:
+        if api is not None and fetch and (live_day or close):
             try:
                 bars = closed(fetch_bars(api, f["id"], f["seg"], "FUTIDX", now.date() - timedelta(days=10), now.date(), 5), 5, now)
             except Exception as e:
                 say(f" {name} FUT candles: {str(e)[:80]}")
+        if close and bars:
+            bars = [b for b in bars if b[0][:10] <= day]
+            lp, pc, op = fut_close(bars, day)
+            if lp:
+                v = {"ltp": lp, "prev_close": pc, "open": op}
         if not bars or not v.get("ltp"):
             if name in old:
                 futs.append(old[name])
@@ -679,7 +697,7 @@ def build(now: datetime, api=None, fetch: bool = True, say=print) -> dict:
         futs.append(x)
     nb, ns = sum(c["side"] > 0 for c in cards), sum(c["side"] < 0 for c in cards)
     return {"ready": True, "v": 1, "time": snaps[-1]["t"], "built": now.strftime("%Y-%m-%d %H:%M:%S"), "date": day,
-            "live": live_day, "bull": nb, "bear": ns, "cards": cards, "odd": odd, "futures": futs,
+            "live": live_day, "session": "close" if not live_day else "live", "bull": nb, "bear": ns, "cards": cards, "odd": odd, "futures": futs,
             "lead": {"name": secs[0][0], "chg": secs[0][1]} if secs else None,
             "lag": {"name": secs[-1][0], "chg": secs[-1][1]} if secs else None,
             "sectors": [{"name": k, "chg": v, "n": sum(1 for c in cards if c["sector"] == k)} for k, v in secs],
@@ -834,7 +852,8 @@ def window(now: datetime) -> bool:
 
 def main(argv: list) -> None:
     now = datetime.now()               # the server runs on IST
-    if "--force" not in argv and not window(now):
+    close = "--close" in argv
+    if not close and "--force" not in argv and not window(now):
         return
     os.chdir(HERE)
     t0 = time.time()
@@ -843,7 +862,7 @@ def main(argv: list) -> None:
         api = _api()
     except Exception as e:
         print(f"{now:%H:%M} Dhan: {e}")
-    d = build(now, api, fetch="--no-fetch" not in argv, say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"))
+    d = build(now, api, fetch="--no-fetch" not in argv, say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"), close=close)
     if d.get("ready"):
         _save(OUT_FILE, d)
     print(f"{now:%Y-%m-%d %H:%M} dashboard: {len(d.get('cards') or [])} cards, {d.get('fetched', 0)} fresh, "

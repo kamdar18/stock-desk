@@ -220,3 +220,38 @@ def test_chart_5m_from_saved_candles(tmp_path, monkeypatch):
     assert c["events"][-1]["kind"] == "BOS" and c["obs"]
     assert any("BOS up" in e["text"] for e in c["log"])
     assert DB.chart("UP", "1m")["note"]          # 1-minute needs Dhan
+
+
+def test_fut_close_from_candles():
+    b = mk([100, 101], day="2026-12-22") + mk([102, 103, 104], day="2026-12-23")
+    assert DB.fut_close(b, "2026-12-23") == (104.0, 101.0, 102.0)
+    assert DB.fut_close(b, "2026-12-24") == (None, None, None)
+
+
+def test_build_close_is_labelled_last_session(tmp_path, monkeypatch):
+    _setup_files(tmp_path, monkeypatch)
+    d = DB.build(datetime(2026, 12, 23, 21, 30), api=None, fetch=True, say=lambda m: None, close=True)
+    assert d["ready"] and d["live"] is False and d["session"] == "close" and d["fetched"] == 0
+    assert d["cards"][0]["symbol"] == "UP"
+
+
+def test_website_starts_the_last_session_board_once(tmp_path, monkeypatch):
+    import web
+    started = []
+    monkeypatch.setattr(web, "DASH_LOCK", tmp_path / ".lock")
+    monkeypatch.setattr(web, "running", lambda: False)
+    monkeypatch.setattr(web, "market_open", lambda: False)
+    monkeypatch.setattr(web.subprocess, "Popen", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(web, "APP_DIR", tmp_path)
+    files = {"stock_list_snaps.json": {"date": "2026-12-23"},
+             "dashboard.json": {"ready": True, "date": "2026-12-23", "built": "2026-12-23 15:20:00", "live": True}}
+    monkeypatch.setattr(web, "load_json", lambda n: dict(files[n]) if n in files else None)
+    c = web.app.test_client()
+    with c.session_transaction() as s:
+        s["ok"] = True
+    j = c.get("/api/dash").get_json()
+    assert j["building"] is True and j["live"] is False and len(started) == 1
+    c.get("/api/dash")
+    assert len(started) == 1                       # lock: not started twice
+    files["dashboard.json"]["built"] = "2026-12-23 15:45:00"
+    assert c.get("/api/dash").get_json()["building"] is False

@@ -478,7 +478,37 @@ def api_dash():
     """Dashboard tab: the board dashboard.py saves every minute in market hours. No Dhan call here."""
     d = load_json("dashboard.json") or {"ready": False}
     d["open"] = market_open()
+    d["live"] = bool(d.get("live")) and d["open"] and d.get("date") == datetime.now().strftime("%Y-%m-%d")
+    if not d["open"]:
+        d["building"] = _dash_close(d)
     return d
+
+
+DASH_LOCK = APP_DIR / "reports" / ".dash_close.lock"
+
+
+def _dash_close(d: dict):
+    """With the market shut: when the saved board was made before the last saved prices' day had closed (or there is
+    none), start dashboard.py --close once in the background, so the tab shows the last session. Returns "scan" while
+    a scan runs (it makes the board itself at its end), True while the board is being made, else False."""
+    import sys
+    day = (load_json("stock_list_snaps.json") or {}).get("date")
+    if not day or (d.get("ready") and (d.get("built") or "") >= f"{day} 15:31"):
+        return False
+    if running():
+        return "scan"
+    if DASH_LOCK.exists() and time.time() - DASH_LOCK.stat().st_mtime < 600:
+        return True
+    try:
+        (APP_DIR / "logs").mkdir(exist_ok=True)
+        DASH_LOCK.parent.mkdir(exist_ok=True)
+        DASH_LOCK.write_text(day, encoding="utf-8")
+        with open(APP_DIR / "logs" / "dash.log", "a") as log:
+            subprocess.Popen([sys.executable, str(APP_DIR / "dashboard.py"), "--close"], cwd=APP_DIR,
+                             stdout=log, stderr=log, start_new_session=True)
+    except OSError:
+        return False
+    return True
 
 
 def _dhan():
@@ -1622,13 +1652,16 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     dot.classList.toggle('on',!!j.open&&!!j.live);
     clock.textContent=j.open?'LIVE · '+hm():'Market closed';
     info.textContent=j.ready?'Prices '+String(j.time||'').slice(11,19)+(j.live?'':' ('+esc(j.date)+')')+' · board built '+String(j.built||'').slice(11,16)+(j.odd&&j.odd.length?' · left out (move over 20%): '+j.odd.join(', '):''):'';
-    if(!j.ready){futEl.innerHTML='';side.innerHTML='<div class="empty">'+esc(j.note||'The board fills in from 9:16 on a market day (run_dash.sh, every minute).')+'</div>';cardsEl.innerHTML='';flow.innerHTML='';return}
+    var wait=j.building==='scan'?'A scan is running; the last session board is made at its end, in a few minutes.':j.building?'Making the board from the last session (about a minute)…':'';
+    if(j.ready&&!j.live){var dd=String(j.date||''),mo=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];clock.textContent='Last session · '+(+dd.slice(8,10))+' '+(mo[+dd.slice(5,7)-1]||'')+' close';
+      info.textContent='Market closed: closing prices and candles of that day'+(wait?' · '+wait:'')+(j.odd&&j.odd.length?' · left out (move over 20%): '+j.odd.join(', '):'')}
+    if(!j.ready){futEl.innerHTML='';side.innerHTML='<div class="empty">'+esc(wait||j.note||'The board fills in from 9:16 on a market day (run_dash.sh, every minute).')+'</div>';cardsEl.innerHTML='';flow.innerHTML='';return}
     paint();
   }
   function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
   function load(){
     if(!tab.classList.contains('on')||document.hidden){later(60000);return}
-    fetch('/api/dash',{credentials:'same-origin'}).then(function(r){if(r.status===401)throw 'auth';return r.json()}).then(function(j){got(j);later(j.open?30000:300000)}).catch(function(e){
+    fetch('/api/dash',{credentials:'same-origin'}).then(function(r){if(r.status===401)throw 'auth';return r.json()}).then(function(j){got(j);later(j.open?30000:j.building?15000:300000)}).catch(function(e){
       side.innerHTML='<div class="empty">'+(e==='auth'?'Signed out. Reload the page.':'Could not load the dashboard. Trying again.')+'</div>';if(e!=='auth')later(30000)});
   }
   [].forEach.call(document.querySelectorAll('#dbTop button'),function(b){b.onclick=function(){st.top=+b.dataset.n;keep();paint()}});
