@@ -449,13 +449,14 @@ def api_stocklist():
     return SL.build_view(load_json("stock_list_snaps.json"), load_json("stock_list_streaks.json"),
                          request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top,
                          frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table",
-                         lots=SL.fno_lots(), fno=request.args.get("fno") == "1", puts=_list_puts())
+                         lots=SL.fno_lots(), fno=request.args.get("fno") == "1", puts=_list_puts(),
+                         calls=_list_puts("calls"))
 
 
-def _list_puts():
-    """ATM put per F&O stock (first_min.py), only when saved today."""
+def _list_puts(key: str = "puts"):
+    """ATM put (key="calls": call) per F&O stock (first_min.py), only when saved today."""
     st = load_json("first_min.json") or {}
-    return (st.get("puts") or {}) if st.get("date") == datetime.now().strftime("%Y-%m-%d") else {}
+    return (st.get(key) or {}) if st.get("date") == datetime.now().strftime("%Y-%m-%d") else {}
 
 
 @app.get("/api/firstmin")
@@ -464,7 +465,7 @@ def api_firstmin():
     saves them every minute in market hours). No Dhan call here."""
     st = load_json("first_min.json") or {}
     today = datetime.now().strftime("%Y-%m-%d")
-    out = {k: v for k, v in st.items() if k not in ("puts", "history")}
+    out = {k: v for k, v in st.items() if k not in ("puts", "calls", "history")}
     out.update(today=today, ready=st.get("date") == today, open=market_open(),
                history=list(reversed(st.get("history") or []))[:30])
     if not out["ready"]:
@@ -1408,7 +1409,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function panel(r){return '<div class="sltf">'+TFS.map(function(n,i){var x=(r.t||[])[i];return '<span class="'+(x>0?'g':x<0?'r':'')+'">'+n+' '+(x>0?'▲':x<0?'▼':'–')+'</span>'}).join('')+'</div>'}
   function vol(v){if(v==null)return '–';return v>=1e7?(v/1e7).toFixed(1)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(0)+'K':String(v)}
   function sub(r){var p=[];if(r.streak)p.push('<span class="k">1D</span>'+chip(r.streak));if(r.s15)p.push('<span class="k">15m</span>'+chip(r.s15,'15-minute'));
-    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');if(r.pe&&r.chg<0)p.push(pe(r));return (p.length?'<div class="slsub">'+p.join(' ')+'</div>':'')+(r.pe&&r.chg<0?plv(r):'')}
+    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');var o=r.chg<0?r.pe:r.chg>0?r.ce:null;if(o)p.push(atm(r,o,r.chg<0?'PE':'CE'));return p.length?'<div class="slsub">'+p.join(' ')+'</div>':''}
   function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
   function rows(list,pos){
     if(!list.length)return '<div class="slnone">None</div>';
@@ -1416,11 +1417,11 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   }
   function fno(r){return r.lot?' <span class="fno" title="Has stock options (F&amp;O) on NSE · lot size '+r.lot+'">F&amp;O '+r.lot+'</span>':''}
   function m2(x){return (+x).toFixed(2)}
-  function plv(r){var p=r.pe;if(!p||p[3]==null||p[4]==null||p[5]==null||!r.lot)return '';
+  function atm(r,p,t){var h='<span class="fno" title="ATM: nearest-expiry '+(t==='PE'?'put':'call')+' nearest the stock price ('+esc(p[1])+')">'+(+p[0]).toString()+' '+t+(p[2]!=null?' ₹'+m2(p[2]):'')+'</span>';
+    if(p[3]==null||p[4]==null||p[5]==null||!r.lot)return h;
     var up=Math.round((p[4]-p[3])*r.lot),dn=Math.round((p[3]-p[5])*r.lot),tiny=p[6]!=null&&p[6]<0.1;
-    return '<div class="slsub slpl" title="Money levels for 1 lot ('+r.lot+' qty) under your ₹1,000 rule, not a buy signal. Entry = the put’s ask now. In ₹0.05 steps the levels give +₹'+up+' / −₹'+dn+' before charges.'+'"><span class="k">1 lot ₹1k</span> Entry ₹'+m2(p[3])+' · Tgt ₹'+m2(p[4])+' · SL ₹'+m2(p[5])+
-      (tiny?'<br><span class="warn">₹1,000 = only ₹'+m2(p[6])+' on the put (lot '+r.lot+'), smaller than 2 ticks, so these levels make +₹'+up+' / −₹'+dn+' and the bid-ask can eat it</span>':'')+'</div>'}
-  function pe(r){var p=r.pe;if(!p)return '';return '<span class="k">ATM</span><span class="fno" title="Nearest-expiry put nearest the stock price ('+esc(p[1])+')">'+(+p[0]).toString()+' PE'+(p[2]!=null?' ₹'+(+p[2]).toFixed(2):'')+'</span>'}
+    return h+' <span class="slpl" title="Money levels for 1 lot ('+r.lot+' qty) under your ₹1,000 rule, not a buy signal. E = entry, the '+(t==='PE'?'put':'call')+'’s ask now. T = +₹1,000, SL = −₹1,000. In ₹0.05 steps these give +₹'+up+' / −₹'+dn+' before charges.'+(tiny?' ₹1,000 is only ₹'+m2(p[6])+' on this option, less than 2 ticks, so the bid-ask can eat it.':'')+'">E '+m2(p[3])+' T '+m2(p[4])+' SL '+m2(p[5])+
+      (tiny?' <span class="warn">lot moto: ₹1k &lt; 2 tick</span>':'')+'</span>'}
   var COLS=[['symbol','Symbol'],['lot','F&O lot'],['ltp','Close'],['chg','% chg'],['vol','Volume'],['rvol','RVOL'],['streak','1D streak'],['s15','15m streak'],['up','Trend']];
   function table(list){
     if(!list.length)return '<div class="slnone">None</div>';
@@ -1455,7 +1456,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     h+='<p class="dim" style="font-size:12px;margin-top:10px">'+(j.fno_ready?'<span class="fno">F&amp;O 750</span> = the stock has stock options on NSE, lot size 750 (from Dhan’s scrip list); no mark = no options. ':'F&amp;O marks appear once a scan has downloaded Dhan’s scrip list. ')+'🚀x5 = 5 candles in a row closed green (close above open), 🔴x5 = red in a row; 1D on daily candles, 15m on 15-minute candles. '+
       (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Daily streaks appear after the next 3:45 PM scan.')+
       ' Trend 4/6 = 4 of 5m, 15m, 1H, 4H, 1D, 1W have the close above the 20 EMA'+(st.view==='table'?'':'; tap a stock to see which')+'. '+
-      (j.puts&&st.view!=='table'?'ATM 2500 PE ₹34.70 = nearest-expiry put nearest the stock price. "1 lot ₹1k" = money levels for 1 lot under your ₹1,000 rule (entry = the put’s ask now, Tgt = +₹1,000, SL = −₹1,000), not a buy signal. ':'')+
+      (j.puts&&st.view!=='table'?'ATM 2500 PE ₹34.70 (CE on Advances) = nearest-expiry option nearest the stock price; E / T / SL = money levels for 1 lot under your ₹1,000 rule (E = its ask now, T = +₹1,000, SL = −₹1,000), not a buy signal. ':'')+
       (j.frames_time?'Trend, 15m streak and volume at '+esc(j.frames_time.slice(11,16))+' · '+esc(j.frames_time.slice(0,10))+', updated every 15 minutes in market hours.':'Trend, 15m streak and volume appear after the first 15-minute update.')+
       ' This list helps you find stocks; it is not a buy rule.</p>';
     body.innerHTML=h;

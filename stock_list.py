@@ -314,15 +314,18 @@ def close_snapfile(streakfile: dict | None) -> dict | None:
 
 def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL, ref: str = "prev",
                top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False,
-               lots: dict | None = None, fno: bool = False, puts: dict | None = None) -> dict:
+               lots: dict | None = None, fno: bool = False, puts: dict | None = None,
+               calls: dict | None = None) -> dict:
     """Everything the Stock list tab shows, as plain data. table=True also returns every row of the group
     (flat ones too) for the sortable table. lots: {symbol: F&O lot size}; each row's "lot" is None for a
     stock without options. fno=True keeps only the stocks with stock options (counts, fastest up/down,
     sectors and table alike); with no F&O list yet it shows everything and "fno" comes back False.
     puts: {symbol: [strike, expiry, price, entry, +Rs 1,000 at, -Rs 1,000 at, Rs per lot move]} from
-    first_min.py (put_row; older files have only the first three); each row's "pe" is that or None."""
+    first_min.py (put_row; older files have only the first three); each row's "pe" is that or None.
+    calls: the same for the ATM call, each row's "ce"."""
     lots = lots or {}
     puts = puts or {}
+    calls = calls or {}
     fno = bool(fno and lots)
     snapfile = snapfile or {}
     fr = (frames or {}).get("stocks") or {}
@@ -338,7 +341,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
            "open": market_open(now), "streak_as_of": (streakfile or {}).get("as_of"),
            "adv": [], "dec": [], "flat": 0, "breadth": None, "sectors": [], "up15": None, "down15": None,
            "tfs": list(TFS), "frames_time": (frames or {}).get("time"), "table": bool(table), "source": source,
-           "fno_ready": bool(lots), "fno": fno, "puts": bool(puts)}
+           "fno_ready": bool(lots), "fno": fno, "puts": bool(puts or calls)}
     if not snaps:
         return out
     last = snaps[-1]["ltp"]
@@ -350,7 +353,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
         return {"symbol": s, "ltp": last.get(s), "chg": pct(last.get(s), refs.get(s)), "streak": streaks.get(s),
                 "sector": meta["sector"].get(s, ""), "s15": f.get("s15"), "t": f.get("t"), "up": f.get("up"),
                 "of": f.get("of"), "vol": f.get("vol"), "rvol": f.get("rvol"), "lot": lots.get(s),
-                "pe": puts.get(s)}
+                "pe": puts.get(s), "ce": calls.get(s)}
 
     # sector ranking over the whole list (median % change, then share of stocks up)
     by_sec = {}

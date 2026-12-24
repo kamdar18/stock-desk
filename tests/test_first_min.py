@@ -327,3 +327,30 @@ def test_full_quote_reads_best_bid_and_ask():
     q = api.oi_quotes(fno_ids=[10, 11])
     assert q[("NSE_FNO", "10")]["bid"] == 0.53 and q[("NSE_FNO", "10")]["ask"] == 0.55
     assert q[("NSE_FNO", "11")]["bid"] == 0.0 and q[("NSE_FNO", "11")]["ask"] == 0.0
+
+
+def test_list_calls_for_advances_same_math():
+    class Full(FakeApi):
+        def oi_quotes(self, fno_ids=(), bse_fno_ids=()):
+            self.ids = list(fno_ids)
+            return {("NSE_FNO", "10"): {"ltp": 30.0, "bid": 29.9, "ask": 30.1},
+                    ("NSE_FNO", "20"): {"ltp": 40.0, "bid": 39.9, "ask": 40.2}}
+    api = Full()
+    st = FM.check(api, FM.new_day(None, DAY), datetime(2026, 12, 23, 9, 16, 10), snapfile(), LOTS,
+                  {"SRF": {"2026-12-29": [(2500.0, "10")]}}, say=lambda m: None,
+                  stock_candles=lambda sid: [["09:15", 2500, 2525, 2495, 2510]], opt_candles=lambda sid: [],
+                  call_table={"SRF": {"2026-12-29": [(2500.0, "20"), (2600.0, "21")]}})
+    assert api.ids == ['10', '20']                                     # one quote call for both
+    assert st["calls"]["SRF"] == [2500.0, "2026-12-29", 40.0, 40.2, 45.2, 35.2, 5.0]
+    v = SL.build_view(snapfile(), None, lots=LOTS, puts=st["puts"], calls=st["calls"])
+    rows = {r["symbol"]: r for g in ("adv", "dec") for r in v[g]}
+    assert rows["SRF"]["ce"] == st["calls"]["SRF"] and rows["SRF"]["pe"] == st["puts"]["SRF"] and v["puts"]
+
+
+def test_option_table_calls(tmp_path):
+    f = tmp_path / "scrip.csv"
+    f.write_text("SEM_EXM_EXCH_ID,SEM_INSTRUMENT_NAME,SEM_TRADING_SYMBOL,SEM_SMST_SECURITY_ID,SEM_EXPIRY_DATE,"
+                 "SEM_STRIKE_PRICE,SEM_OPTION_TYPE\n"
+                 "NSE,OPTSTK,SRF-Dec2026-2500-PE,10,2026-12-29 14:30:00,2500,PE\n"
+                 "NSE,OPTSTK,SRF-Dec2026-2500-CE,20,2026-12-29 14:30:00,2500,CE\n", encoding="utf-8")
+    assert FM.option_table(f, tmp_path / "ce.pkl", kind="CE") == {"SRF": {"2026-12-29": [(2500.0, "20")]}}
