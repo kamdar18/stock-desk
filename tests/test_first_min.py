@@ -237,3 +237,25 @@ def test_pick_is_the_stock_lists_declines_no1():
     st = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 9, 16, 10), sf, lots, {},
                   say=lambda m: None, stock_candles=lambda sid: [], opt_candles=lambda sid: [])
     assert st["pick"]["symbol"] == "SRF" and st["pick"]["list_no1"] == "BOSCHLTD"
+
+
+def test_rebuild_916_from_first_minute_when_nothing_saved():
+    sf = snapfile()
+    sf["snaps"] = [{"t": "2026-12-24 10:40:00", "ltp": {"SRF": 2600.0, "TCS": 3900.0, "LUPIN": 2100.0}}]
+    sf["date"] = DAY
+    sf["open"] = {"SRF": 2575.0, "TCS": 3995.0, "LUPIN": 2160.0}
+    closes = {"111": 2560.0, "222": 3990.0, "333": 2100.0}           # 9:15 candle closes: LUPIN -3.17% is No. 1
+    stock = lambda sid: [["09:15", 1, 1, 1, closes[sid]], ["09:16", 1, 1, 1, 1]]
+    ps = FM.rebuild_916(sf, LOTS, DAY, stock)
+    assert ps["source"] == "1-min" and ps["ltp"] == {"SRF": 2560.0, "TCS": 3990.0, "LUPIN": 2100.0}
+    st = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 10, 40, 5), sf, LOTS, {},
+                  say=lambda m: None, stock_candles=stock, opt_candles=lambda sid: [])
+    assert st["pick"]["symbol"] == "LUPIN" and st["pick"]["source"] == "1-min" and st["rebuild_tried"] == "10:40"
+    st2 = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 10, 40, 5), sf, LOTS, {},
+                   say=lambda m: None, stock_candles=lambda sid: [], opt_candles=lambda sid: [])
+    assert st2["pick"] is None and st2["rebuild_tried"] and "no pick today" in st2["note"]
+
+
+def test_snap_not_skipped_for_scan_at_916():
+    src = open(SL.__file__).read()
+    assert "first_prices = (9, 15) <= (n.hour, n.minute) <= (9, 20)" in src
