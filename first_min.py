@@ -41,6 +41,8 @@ import time
 from datetime import date, datetime, time as dtime, timedelta
 from pathlib import Path
 
+import iv as IV
+
 HERE = Path(__file__).resolve().parent
 STATE_FILE = HERE / "reports" / "first_min.json"
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"
@@ -101,6 +103,25 @@ def put_row(strike: float, expiry: str, q: dict | None, lot: int | None) -> list
         return [strike, expiry, price or None, entry or None, None, None, None]
     lv = levels(entry, lot)
     return [strike, expiry, price, entry, lv["target"], lv["loss"], round(RISK / lot, 2)]
+
+
+def with_iv(row: list, spot, kind: str, now: datetime) -> list:
+    """A put_row with its IV (%) added as the 8th item (None when it can't be worked out)."""
+    row = list(row[:7]) + [None] * (7 - len(row[:7]))
+    row.append(IV.option_iv(row[2], spot, row[0], row[1], kind, now) if row[2] else None)
+    return row
+
+
+def iv_board(puts: dict, calls: dict, day: str, hist: dict | None, hvs: dict | None) -> dict:
+    """{symbol: iv.info(...)}: ATM IV (middle of the ATM call and put), IVR / IVP from the history, HV20, mark."""
+    out = {}
+    for s in set(puts or {}) | set(calls or {}):
+        ce = ((calls or {}).get(s) or [None] * 8)[7:8]
+        pe = ((puts or {}).get(s) or [None] * 8)[7:8]
+        i = IV.info(s, day, ce[0] if ce else None, pe[0] if pe else None, hist or {}, hvs)
+        if i:
+            out[s] = i
+    return out
 
 
 def pct(ltp, ref):
@@ -248,6 +269,10 @@ def put_quote(chain: dict, strike: float | None = None, spot: float | None = Non
          "ltp": float(pe.get("last_price") or 0), "sec_id": str(int(sid)) if sid else None,
          "spot": float((chain or {}).get("last_price") or 0) or None}
     q["price"], q["stale"] = fair(q)
+    try:
+        q["iv_dhan"] = round(float(pe.get("implied_volatility")), 1) if pe.get("implied_volatility") else None
+    except (TypeError, ValueError):
+        q["iv_dhan"] = None
     mid = (q["bid"] + q["ask"]) / 2
     q["spread"] = round(100 * (q["ask"] - q["bid"]) / mid, 1) if q["bid"] > 0 and q["ask"] > 0 else None
     return q
@@ -376,8 +401,9 @@ def fix_prev(prev: dict, closes: dict | None, gap: float = 0.03) -> dict:
 
 def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table: dict | None = None,
           say=print, stock_candles=None, opt_candles=None, closes: dict | None = None,
-          call_table: dict | None = None) -> dict:
-    """One minute's work on today's state. api: a DhanData. stock_candles / opt_candles: fetchers (for tests)."""
+          call_table: dict | None = None, hist: dict | None = None, hvs: dict | None = None) -> dict:
+    """One minute's work on today's state. api: a DhanData. stock_candles / opt_candles: fetchers (for tests).
+    hist: the IV history (iv.py), updated in place from 15:00; hvs: {symbol: [HV20, HV60]} from the daily candles."""
     day = now.date()
     today = day.isoformat()
     hm = now.strftime("%H:%M")
@@ -396,9 +422,15 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         except Exception as e:
             q = {}
             say(f"  puts quote: {str(e)[:100]}")
-        st["puts"] = {s: put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)) for s, (k, e, sid) in puts.items()}
-        st["calls"] = {s: put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)) for s, (k, e, sid) in calls.items()}
+        st["puts"] = {s: with_iv(put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)), last.get(s), "PE", now)
+                      for s, (k, e, sid) in puts.items()}
+        st["calls"] = {s: with_iv(put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)), last.get(s), "CE", now)
+                       for s, (k, e, sid) in calls.items()}
         st["puts_time"] = hm
+        st["ivs"] = iv_board(st["puts"], st["calls"], today, hist, hvs)
+        if hist is not None and now.time() >= IV.SAVE_FROM:          # today's closing ATM IV, for IV Rank later
+            IV.record(hist, today, {s: v["iv"] for s, v in st["ivs"].items()})
+            st["iv_saved"] = hm
 
     if now.time() < PICK_AT:
         st["note"] = "the pick comes at 9:16, once the 9:15 candle has finished"
@@ -510,6 +542,7 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
                              "stock_sl": st["first"]["high"], "strike_ref": round(float(ref), 2) if ref else None,
                              "strike_ref_at": sig["candle"] + " close" if late else hm,
                              "stock_entry": round(float(stock_entry), 2) if stock_entry else None, **lv}
+            o["entry_iv"] = IV.option_iv(entry, stock_entry, qe["strike"], st.get("expiry"), "PE", now)
             say(f"  put {p['symbol']} {qe['strike']:g} PE x {p['lot']} at {entry} ({how} {when}): +1,000 at "
                 f"{lv['target']}, -1,000 at {lv['loss']}, stock SL {o['stock_sl']}")
 
@@ -523,7 +556,9 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     if q:
         st["live"] = {"at": hm, "strike": q["strike"], "bid": q["bid"], "ask": q["ask"], "ltp": q["ltp"],
                       "price": q["price"], "stale": q["stale"], "spread": q["spread"],
-                      "spot": q["spot"], "expiry": st.get("expiry"), "sec_id": q["sec_id"]}
+                      "spot": q["spot"], "expiry": st.get("expiry"), "sec_id": q["sec_id"],
+                      "iv": IV.option_iv(q["price"], q["spot"] or spot, q["strike"], st.get("expiry"), "PE", now),
+                      "iv_dhan": q.get("iv_dhan")}
         if o and o.get("entry"):
             st["live"]["pnl"] = round((q["price"] - o["entry"]) * o["lot"])
         ticks = [t for t in (st.get("ticks") or []) if len(t) < 3 or t[2] == q["strike"]]
@@ -578,11 +613,15 @@ def main(argv: list) -> None:
     st = old if fresh else new_day(old if (old or {}).get("v") == VERSION else
                                    (old or {}) | {"pick": None}, now.date().isoformat())
     time.sleep(1.1)                      # the Stock list's quote call ran just before (1 request a second)
+    streaks = _load(SL.STREAK_FILE) or {}
+    hist = IV.load()
     st = check(api, st, now, _load(SNAP_FILE), SL.fno_lots(), option_table(),
                call_table=option_table(cache=CALL_TABLE, kind="CE"),
                say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"),
-               closes=SL.yesterday_closes(_load(SL.STREAK_FILE), now.date().isoformat()))
+               closes=SL.yesterday_closes(streaks, now.date().isoformat()), hist=hist, hvs=streaks.get("hv"))
     _save(STATE_FILE, st)
+    if st.get("iv_saved") == now.strftime("%H:%M"):
+        IV.save(hist)
 
 
 if __name__ == "__main__":

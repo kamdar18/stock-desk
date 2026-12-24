@@ -114,7 +114,7 @@ def test_check_full_day():
     assert st["pick"]["symbol"] == "SRF" and st["pick"]["lot"] == 200 and st["first"]["red"] is False
     assert st["signal"] is None and st["opt"] is None
     assert st["live"]["strike"] == 2500.0 and st["expiry"] == "2026-12-29"      # nearest expiry, no roll
-    assert st["puts"]["SRF"] == [2500.0, "2026-12-29", 30.0, 30.0, 35.0, 25.0, 5.0]     # plain quote: no ask
+    assert st["puts"]["SRF"][:7] == [2500.0, "2026-12-29", 30.0, 30.0, 35.0, 25.0, 5.0]     # plain quote: no ask
     stock = stock + [["09:16", 2510, 2512, 2502, 2505], ["09:17", 2505, 2506, 2488, 2490]]
     st = run(st, datetime(2026, 12, 23, 9, 18, 5), api, stock)
     assert st["signal"]["candle"] == "09:17"
@@ -304,7 +304,7 @@ def test_list_puts_use_full_quote_ask():
         def oi_quotes(self, fno_ids=(), bse_fno_ids=()):
             return {("NSE_FNO", str(i)): {"ltp": 30.0, "bid": 29.9, "ask": 30.1} for i in fno_ids}
     st = run(FM.new_day(None, DAY), datetime(2026, 12, 23, 9, 16, 10), Full(), [["09:15", 2500, 2525, 2495, 2510]])
-    assert st["puts"]["SRF"] == [2500.0, "2026-12-29", 30.0, 30.1, 35.1, 25.1, 5.0]
+    assert st["puts"]["SRF"][:7] == [2500.0, "2026-12-29", 30.0, 30.1, 35.1, 25.1, 5.0]
 
 
 def test_full_quote_reads_best_bid_and_ask():
@@ -341,7 +341,7 @@ def test_list_calls_for_advances_same_math():
                   stock_candles=lambda sid: [["09:15", 2500, 2525, 2495, 2510]], opt_candles=lambda sid: [],
                   call_table={"SRF": {"2026-12-29": [(2500.0, "20"), (2600.0, "21")]}})
     assert api.ids == ['10', '20']                                     # one quote call for both
-    assert st["calls"]["SRF"] == [2500.0, "2026-12-29", 40.0, 40.2, 45.2, 35.2, 5.0]
+    assert st["calls"]["SRF"][:7] == [2500.0, "2026-12-29", 40.0, 40.2, 45.2, 35.2, 5.0]
     v = SL.build_view(snapfile(), None, lots=LOTS, puts=st["puts"], calls=st["calls"])
     rows = {r["symbol"]: r for g in ("adv", "dec") for r in v[g]}
     assert rows["SRF"]["ce"] == st["calls"]["SRF"] and rows["SRF"]["pe"] == st["puts"]["SRF"] and v["puts"]
@@ -354,3 +354,31 @@ def test_option_table_calls(tmp_path):
                  "NSE,OPTSTK,SRF-Dec2026-2500-PE,10,2026-12-29 14:30:00,2500,PE\n"
                  "NSE,OPTSTK,SRF-Dec2026-2500-CE,20,2026-12-29 14:30:00,2500,CE\n", encoding="utf-8")
     assert FM.option_table(f, tmp_path / "ce.pkl", kind="CE") == {"SRF": {"2026-12-29": [(2500.0, "20")]}}
+
+
+def test_list_iv_board_and_history_from_1500():
+    import iv as IV
+
+    class Full(FakeApi):
+        def oi_quotes(self, fno_ids=(), bse_fno_ids=()):
+            return {("NSE_FNO", "10"): {"ltp": 30.0, "bid": 29.9, "ask": 30.1},
+                    ("NSE_FNO", "20"): {"ltp": 40.0, "bid": 39.9, "ask": 40.2}}
+    past = {f"2026-11-{d:02d}": 20.0 + d for d in range(1, 26)}
+    hist = {"v": 1, "iv": {"SRF": dict(past)}}
+
+    def go(now):
+        return FM.check(Full(), FM.new_day(None, DAY), now, snapfile(), LOTS,
+                        {"SRF": {"2026-12-29": [(2500.0, "10")]}}, say=lambda m: None,
+                        stock_candles=lambda sid: [["09:15", 2500, 2525, 2495, 2510]], opt_candles=lambda sid: [],
+                        call_table={"SRF": {"2026-12-29": [(2500.0, "20")]}}, hist=hist, hvs={"SRF": [20.0, 22.0]})
+    st = go(datetime(2026, 12, 23, 9, 16, 10))
+    pe, ce = st["puts"]["SRF"][7], st["calls"]["SRF"][7]
+    assert 5 < pe < 150 and 5 < ce < 150
+    i = st["ivs"]["SRF"]
+    assert i["iv"] == IV.atm_iv(ce, pe) and i["n"] == 25 and i["ivp"] is not None and i["hv20"] == 20.0
+    assert "2026-12-23" not in hist["iv"]["SRF"] and "iv_saved" not in st      # morning: nothing saved
+    st = go(datetime(2026, 12, 23, 15, 20, 10))
+    assert hist["iv"]["SRF"]["2026-12-23"] == st["ivs"]["SRF"]["iv"] and st["iv_saved"] == "15:20"
+    v = SL.build_view(snapfile(), None, lots=LOTS, puts=st["puts"], calls=st["calls"], ivs=st["ivs"])
+    rows = {r["symbol"]: r for g in ("adv", "dec") for r in v[g]}
+    assert rows["SRF"]["iv"]["iv"] == st["ivs"]["SRF"]["iv"]

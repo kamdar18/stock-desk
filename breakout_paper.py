@@ -211,6 +211,7 @@ def call_quote(chain: dict, strike: float | None = None, spot: float | None = No
     return {"strike": k, "bid": bid, "ask": ask, "mid": round(mid, 4) if mid else None,
             "ltp": float(ce.get("last_price") or 0),
             "delta": _num(g.get("delta")), "gamma": _num(g.get("gamma")),
+            "iv": _num(ce.get("implied_volatility")),          # Dhan's IV %, shown on the website only
             "spot": _num((chain or {}).get("last_price"))}
 
 
@@ -398,7 +399,8 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
             q = None
         if q:                                # for the website only: last price seen, no effect on exits
             t["live"] = {"at": now.strftime("%Y-%m-%d %H:%M"), "bid": q["bid"], "ask": q["ask"], "mid": q["mid"],
-                         "ltp": q["ltp"], "spot": q.get("spot"), "delta": q.get("delta"), "gamma": q.get("gamma")}
+                         "ltp": q["ltp"], "spot": q.get("spot"), "delta": q.get("delta"), "gamma": q.get("gamma"),
+                         "iv": q.get("iv")}
         why = None
         df = df5(t["symbol"])
         after = max(t["slot"], t.get("checked", t["slot"]))
@@ -489,7 +491,7 @@ def check(api, led: dict, now: datetime, say=print, df5=_df5, mtime=_mtime, data
                 t = base | {"sec_id": sid, "expiry": exp, "strike": q["strike"], "lot": lot,
                             "entry_ask": round(q["ask"], 2), "entry_bid": round(q["bid"], 2),
                             "entry_mid": round(q["mid"], 2), "target_mid": tick_up(q["mid"] * (1 + TARGET)),
-                            "spread_pct": round(100 * sp, 2), "status": "OPEN", "pnl": 0}
+                            "spread_pct": round(100 * sp, 2), "status": "OPEN", "pnl": 0, "entry_iv": q.get("iv")}
                 led["trades"].append(t)
                 say(f"  PAPER BUY {sym} {q['strike']:g} CE x {lot} at ask {t['entry_ask']} "
                     f"(bid {t['entry_bid']}), target middle {t['target_mid']}, stock SL {s['sl']}")

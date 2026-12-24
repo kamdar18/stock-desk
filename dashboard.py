@@ -1105,6 +1105,13 @@ def chart(sym: str, tf: str, mode: str = "confirmed", fut: bool = False, api=Non
         out["options"] = atm_options(option_table(), sym, spot, today.isoformat())
     except Exception:
         out["options"] = None
+    out["ivinfo"] = None              # the stock's ATM IV, IVP / IVR (first_min.py, iv.py), saved today
+    try:
+        fm = json.loads((HERE / "reports" / "first_min.json").read_text(encoding="utf-8"))
+        if fm.get("date") == today.isoformat():
+            out["ivinfo"] = (fm.get("ivs") or {}).get(sym)
+    except (OSError, ValueError, AttributeError):
+        pass
     return out
 
 

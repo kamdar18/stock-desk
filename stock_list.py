@@ -315,15 +315,17 @@ def close_snapfile(streakfile: dict | None) -> dict | None:
 def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL, ref: str = "prev",
                top: int = 0, now: datetime | None = None, frames: dict | None = None, table: bool = False,
                lots: dict | None = None, fno: bool = False, puts: dict | None = None,
-               calls: dict | None = None) -> dict:
+               calls: dict | None = None, ivs: dict | None = None) -> dict:
     """Everything the Stock list tab shows, as plain data. table=True also returns every row of the group
     (flat ones too) for the sortable table. lots: {symbol: F&O lot size}; each row's "lot" is None for a
     stock without options. fno=True keeps only the stocks with stock options (counts, fastest up/down,
     sectors and table alike); with no F&O list yet it shows everything and "fno" comes back False.
     puts: {symbol: [strike, expiry, price, entry, +Rs 1,000 at, -Rs 1,000 at, Rs per lot move]} from
     first_min.py (put_row; older files have only the first three); each row's "pe" is that or None.
-    calls: the same for the ATM call, each row's "ce"."""
+    calls: the same for the ATM call, each row's "ce". Since 24 Dec a put / call may carry its IV % as an 8th item.
+    ivs: {symbol: iv.info(...)} (ATM IV, IVR, IVP, HV20, high / low mark) from first_min.py, each row's "iv"."""
     lots = lots or {}
+    ivs = ivs or {}
     puts = puts or {}
     calls = calls or {}
     fno = bool(fno and lots)
@@ -353,7 +355,7 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
         return {"symbol": s, "ltp": last.get(s), "chg": pct(last.get(s), refs.get(s)), "streak": streaks.get(s),
                 "sector": meta["sector"].get(s, ""), "s15": f.get("s15"), "t": f.get("t"), "up": f.get("up"),
                 "of": f.get("of"), "vol": f.get("vol"), "rvol": f.get("rvol"), "lot": lots.get(s),
-                "pe": puts.get(s), "ce": calls.get(s)}
+                "pe": puts.get(s), "ce": calls.get(s), "iv": ivs.get(s)}
 
     # sector ranking over the whole list (median % change, then share of stocks up)
     by_sec = {}
@@ -511,8 +513,15 @@ def cmd_streaks():
         b = daily_bases([d.date() for d in data[s].index], data[s].Close.tolist())
         if b:
             base[s] = b
+    import iv as IV                              # HV20 / HV60 beside the option IV (Stock list, 1min tab)
+    hvs = {}
+    for s in last[as_of]:
+        c = data[s].Close.tolist()
+        h20, h60 = IV.hv(c, 20), IV.hv(c, 60)
+        if h20:
+            hvs[s] = [h20, h60]
     _save(STREAK_FILE, {"as_of": as_of, "time": datetime.now().strftime("%Y-%m-%d %H:%M"), "streak": streak,
-                        "base": base, "close": close, "sector": meta["sector"], "large": meta["large"]})
+                        "base": base, "close": close, "hv": hvs, "sector": meta["sector"], "large": meta["large"]})
     print(f"streaks saved for {len(streak)} stocks (daily candles to {as_of})")
 
 

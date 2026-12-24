@@ -450,7 +450,7 @@ def api_stocklist():
                          request.args.get("group", SL.ALL)[:80], request.args.get("ref", "prev"), top,
                          frames=load_json("stock_list_frames.json"), table=request.args.get("view") == "table",
                          lots=SL.fno_lots(), fno=request.args.get("fno") == "1", puts=_list_puts(),
-                         calls=_list_puts("calls"))
+                         calls=_list_puts("calls"), ivs=_list_puts("ivs"))
 
 
 def _list_puts(key: str = "puts"):
@@ -465,11 +465,13 @@ def api_firstmin():
     saves them every minute in market hours). No Dhan call here."""
     st = load_json("first_min.json") or {}
     today = datetime.now().strftime("%Y-%m-%d")
-    out = {k: v for k, v in st.items() if k not in ("puts", "calls", "history")}
+    out = {k: v for k, v in st.items() if k not in ("puts", "calls", "ivs", "history")}
+    sym = (st.get("pick") or {}).get("symbol")
+    out["ivinfo"] = (st.get("ivs") or {}).get(sym) if sym else None
     out.update(today=today, ready=st.get("date") == today, open=market_open(),
                history=list(reversed(st.get("history") or []))[:30])
     if not out["ready"]:
-        for k in ("pick", "first", "signal", "opt", "live", "result", "candles", "opt_candles", "ticks", "note"):
+        for k in ("pick", "first", "signal", "opt", "live", "result", "candles", "opt_candles", "ticks", "note", "ivinfo"):
             out[k] = None
     return out
 
@@ -542,7 +544,7 @@ def api_dash_quote():
     key = ",".join(n) + "|" + ",".join(b)
     with _plock:
         if _dq["key"] == key and time.time() - _dq["t"] < 10:
-            return {"q": _dq["data"]}
+            return {"q": _dash_iv(_dq["data"])}
         out = {}
         if n or b:
             try:
@@ -551,7 +553,23 @@ def api_dash_quote():
             except Exception as ex:
                 return {"q": {}, "error": str(ex)[:120]}
         _dq.update(t=time.time(), key=key, data=out)
-        return {"q": out}
+        return {"q": _dash_iv(out)}
+
+
+def _dash_iv(q: dict) -> dict:
+    """The quotes with each option's IV (%) from its price, when the page sent strike (k), expiry (e), stock
+    price (s) and which id is the call (ce) and the put (pe). Same Black-Scholes as the Stock list (iv.py)."""
+    import iv as IV
+    a = request.args
+    try:
+        k, spot = float(a.get("k", "")), float(a.get("s", ""))
+    except ValueError:
+        return q
+    out = {}
+    for sid, v in (q or {}).items():
+        kind = "CE" if sid == a.get("ce") else "PE" if sid == a.get("pe") else None
+        out[sid] = dict(v, iv=IV.option_iv(v.get("ltp"), spot, k, a.get("e", ""), kind, datetime.now()) if kind else None)
+    return out
 
 
 @app.get("/api/chart")
@@ -761,6 +779,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .stk{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px;margin-right:4px}.stk.g{background:#22c55e33;color:#bbf7d0}.stk.r{background:#f43f5e33;color:#fecdd3}
 .slrow{cursor:pointer;flex-wrap:wrap}.slsub{flex-basis:100%;font-size:11px;color:var(--mut);margin-top:2px}.slsub .k{color:var(--dim);margin-right:2px}.slpl{color:var(--txt,#e5e7eb)}.slpl .warn{color:#fbbf24}
 .tfc{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px}.tfc.g{background:#22c55e33;color:#bbf7d0}.tfc.r{background:#f43f5e33;color:#fecdd3}.tfc.n{background:#94a3b833;color:var(--mut)}
+.ivt{font-size:11px;font-weight:700;white-space:nowrap}.sliv{flex-basis:100%;font-size:11.5px;color:var(--mut);margin-top:4px}
 .sltf{flex-basis:100%;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:6px}.sltf span{text-align:center;font-size:11px;font-weight:700;border-radius:6px;padding:3px 0;background:#94a3b822;color:var(--mut)}.sltf span.g{background:#22c55e33;color:#bbf7d0}.sltf span.r{background:#f43f5e33;color:#fecdd3}
 .sltbl{width:100%;border-collapse:collapse;font-size:13px}.sltbl th{cursor:pointer;text-align:left;font-size:12px;color:var(--mut);padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}.sltbl th.on{color:var(--txt,#fff)}
 .fno{display:inline-block;font-size:10px;font-weight:700;line-height:1.4;padding:0 5px;margin-left:4px;border-radius:4px;background:rgba(56,189,248,.16);color:#7dd3fc;vertical-align:1px;white-space:nowrap}
@@ -916,7 +935,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="card" style="margin-bottom:12px"><div class="top"><div><div class="sym">{{ p.symbol }}</div><div class="sec">Stock plan: entry {{ p.plan.entry|inr }} · SL {{ p.plan.stop|inr }} · target {{ p.plan.target|inr }}</div></div>
  <div style="text-align:right">{% if o.fno %}<span class="badge buy">F&amp;O · lot {{ o.lot }}</span>{% else %}<span class="badge avoid">Not in F&amp;O</span>{% endif %}</div></div>
  {% if o.fno and o.calls %}
- <div class="meta" style="margin:10px 0">Expiry <b>{{ o.expiry }}</b> ({{ o.days }} days) · spot <b>{{ o.spot|inr }}</b> · read {{ o.read_at }}</div>
+ {% set vi = ivs.get(p.symbol) if ivs else none %}
+ <div class="meta" style="margin:10px 0">Expiry <b>{{ o.expiry }}</b> ({{ o.days }} days) · spot <b>{{ o.spot|inr }}</b> · read {{ o.read_at }}{% if vi %} · nearest-expiry ATM IV <b>{{ vi.iv }}%</b>{% if vi.ivp is not none %} · IVP <b>{{ vi.ivp }}</b> · IVR <b>{{ vi.ivr }}</b> ({{ vi.n }} din){% else %} · IV history: {{ vi.n }} din (IVR / IVP from 20){% endif %}{% if vi.hv20 %} · HV20 {{ vi.hv20 }}%{% endif %}{% if vi.mark == 'high' %} <span class="neg">▲ IV high</span>{% elif vi.mark == 'low' %} <span class="pos">▼ IV low</span>{% endif %}{% endif %}</div>
  <div class="tbl"><table><thead><tr><th>Call</th><th class="r">Premium</th><th class="r">Live</th><th class="r">Cost / lot = max loss</th><th class="r">Break-even</th><th class="r">× ₹1,000 rule</th><th class="r">Prem. SL · risk</th><th class="r">Target ₹2k–3k</th><th class="r">Loss at stock SL*</th><th class="r">Delta · IV</th></tr></thead><tbody>
  {% set op_pick = sw.option_pick or {} %}
  {% for c in o.calls %}<tr><td><b>{{ c.kind }} {{ '%g'|format(c.strike) }} CE</b>{% if op_pick.symbol == p.symbol and op_pick.strike == c.strike %} <span class="badge buy">Paper pick</span>{% endif %}</td><td class="r num">{{ c.premium|inr }}</td>
@@ -933,7 +953,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </div>{% endfor %}
 {% if sw and sw.option_pick %}<div class="why {{ 'pos' if sw.option_pick.symbol else 'warn' }}" style="margin-bottom:8px"><b>Today's option trade:</b> {% if sw.option_pick.symbol %}{{ sw.option_pick.symbol }} {{ '%g'|format(sw.option_pick.strike) }} CE · {{ sw.option_pick.note }}{% else %}none · {{ sw.option_pick.note }}{% endif %}{% if sw.nifty_trend and sw.nifty_trend.dma %} · Nifty {{ sw.nifty_trend.close|inr }} vs 50 DMA {{ sw.nifty_trend.dma|inr }}{% endif %}</div>{% endif %}
 <div class="why mut" style="margin-bottom:8px"><b>Options paper rules:</b> only {{ max_opts }} option trade open at a time, 1 lot, only for the top-ranked pick that passed every check the site can read, and only while Nifty is above its 50 DMA · strike: one whose rough gain at the stock target covers +{{ opt_target|inr }}, with the smallest risk down to the premium SL · premium SL {{ opt_sl_pct|int }}% under the entry premium · target: close at +{{ opt_target|inr }} P&amp;L · profit lock: once P&amp;L reaches +{{ trail_start|inr }}, it closes if P&amp;L falls back to +{{ trail_start|inr }} · it also closes when its stock hits the stock SL or target, after {{ hold_days }} days, or the day before expiry. Checked every minute in market hours, so an exit can land a little past its level.</div>
-<p class="dim" style="font-size:12px">* Rough estimate: delta × (entry − SL) × lot, ignores time decay and IV change. Options can lose the full premium.</p>
+<p class="dim" style="font-size:12px">* Rough estimate: delta × (entry − SL) × lot, ignores time decay and IV change. Options can lose the full premium. Delta · IV = Dhan’s option chain for this expiry. ATM IV, IVP and IVR = the stock’s nearest-expiry ATM options (Stock list, today), against the saved days of IV history.</p>
 {% else %}<div class="empty">No buy setup today, so no options to show.</div>{% endif %}
 </section>
 </div>
@@ -1413,11 +1433,18 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
   function rows(list,pos){
     if(!list.length)return '<div class="slnone">None</div>';
-    return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+fno(r)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r):'')+'</div>'}).join('');
+    return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+fno(r)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r)+ivpanel(r):'')+'</div>'}).join('');
   }
   function fno(r){return r.lot?' <span class="fno" title="Has stock options (F&amp;O) on NSE · lot size '+r.lot+'">F&amp;O '+r.lot+'</span>':''}
   function m2(x){return (+x).toFixed(2)}
-  function atm(r,p,t){var h='<span class="fno" title="ATM: nearest-expiry '+(t==='PE'?'put':'call')+' nearest the stock price ('+esc(p[1])+')">'+(+p[0]).toString()+' '+t+(p[2]!=null?' ₹'+m2(p[2]):'')+'</span>';
+  function ivtag(r,v){if(v==null)return '';var i=r.iv||{},mk=i.mark==='high'?'▲':i.mark==='low'?'▼':'';
+    var why=i.by==='ivp'?'IV Percentile '+i.ivp+' of '+i.n+' saved days':i.by==='hv'?'IV '+i.iv+'% vs HV20 '+i.hv20+'% (IV history: '+i.n+' din)':'IV history: '+(i.n||0)+' din';
+    return '<span class="ivt '+(i.mark==='high'?'neg':i.mark==='low'?'pos':'')+'" title="Implied volatility of this option, from its price. '+(mk?(i.mark==='high'?'▲ high (option costly): ':'▼ low (option cheap): '):'')+esc(why)+'">IV'+Math.round(v)+mk+'</span>'}
+  function ivpanel(r){var i=r.iv;if(!i)return '';
+    return '<div class="sliv">ATM IV <b>'+i.iv+'%</b>'+(i.ce||i.pe?' (CE '+(i.ce!=null?i.ce:'–')+' · PE '+(i.pe!=null?i.pe:'–')+')':'')+
+      (i.ivp!=null?' · IVP <b>'+i.ivp+'</b> · IVR <b>'+i.ivr+'</b> ('+i.n+' din, '+i.lo+'–'+i.hi+'%)':' · IV history: '+(i.n||0)+' din (IVR / IVP from 20)')+
+      (i.hv20!=null?' · HV20 '+i.hv20+'%':'')+(i.hv60!=null?' · HV60 '+i.hv60+'%':'')+'</div>'}
+  function atm(r,p,t){var h='<span class="fno" title="ATM: nearest-expiry '+(t==='PE'?'put':'call')+' nearest the stock price ('+esc(p[1])+')">'+(+p[0]).toString()+' '+t+(p[2]!=null?' ₹'+m2(p[2]):'')+'</span>'+(p.length>7&&p[7]!=null?' '+ivtag(r,p[7]):'');
     if(p[3]==null||p[4]==null||p[5]==null||!r.lot)return h;
     var up=Math.round((p[4]-p[3])*r.lot),dn=Math.round((p[3]-p[5])*r.lot),tiny=p[6]!=null&&p[6]<0.1;
     return h+' <span class="slpl" title="Money levels for 1 lot ('+r.lot+' qty) under your ₹1,000 rule, not a buy signal. E = entry, the '+(t==='PE'?'put':'call')+'’s ask now. T = +₹1,000, SL = −₹1,000. In ₹0.05 steps these give +₹'+up+' / −₹'+dn+' before charges.'+(tiny?' ₹1,000 is only ₹'+m2(p[6])+' on this option, less than 2 ticks, so the bid-ask can eat it.':'')+'">E '+m2(p[3])+' T '+m2(p[4])+' SL '+m2(p[5])+
@@ -1456,7 +1483,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     h+='<p class="dim" style="font-size:12px;margin-top:10px">'+(j.fno_ready?'<span class="fno">F&amp;O 750</span> = the stock has stock options on NSE, lot size 750 (from Dhan’s scrip list); no mark = no options. ':'F&amp;O marks appear once a scan has downloaded Dhan’s scrip list. ')+'🚀x5 = 5 candles in a row closed green (close above open), 🔴x5 = red in a row; 1D on daily candles, 15m on 15-minute candles. '+
       (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Daily streaks appear after the next 3:45 PM scan.')+
       ' Trend 4/6 = 4 of 5m, 15m, 1H, 4H, 1D, 1W have the close above the 20 EMA'+(st.view==='table'?'':'; tap a stock to see which')+'. '+
-      (j.puts&&st.view!=='table'?'ATM 2500 PE ₹34.70 (CE on Advances) = nearest-expiry option nearest the stock price; E / T / SL = money levels for 1 lot under your ₹1,000 rule (E = its ask now, T = +₹1,000, SL = −₹1,000), not a buy signal. ':'')+
+      (j.puts&&st.view!=='table'?'ATM 2500 PE ₹34.70 (CE on Advances) = nearest-expiry option nearest the stock price; E / T / SL = money levels for 1 lot under your ₹1,000 rule (E = its ask now, T = +₹1,000, SL = −₹1,000), not a buy signal. IV32 = that option’s implied volatility (%), worked out from its price; ▲ = IV high (option costly), ▼ = low (cheap): IV Percentile 70+ / 30− of the saved days once 20 days of IV history exist, until then IV against HV20 (the stock’s own last-20-day moves, 1.25× / 0.8×). Tap a stock for ATM IV, IVR, IVP and HV20. ':'')+
       (j.frames_time?'Trend, 15m streak and volume at '+esc(j.frames_time.slice(11,16))+' · '+esc(j.frames_time.slice(0,10))+', updated every 15 minutes in market hours.':'Trend, 15m streak and volume appear after the first 15-minute update.')+
       ' This list helps you find stocks; it is not a buy rule.</p>';
     body.innerHTML=h;
@@ -1546,10 +1573,14 @@ document.querySelectorAll('.tbl table').forEach(function(t){
         var price=lv?(lv.price!=null?lv.price:lv.ltp):null;
         h+='<div class="tbl" style="margin:10px 0"><table><thead><tr><th>ATM put'+(o?'':' (now, not fixed yet)')+'</th><th class="r">Lot</th><th class="r">Put price · bid / ask</th><th class="r">Entry</th><th class="r">+₹1,000 at</th><th class="r">-₹1,000 at</th><th class="r">Stock SL (9:15 high)</th><th class="r">P&amp;L</th></tr></thead><tbody><tr>'+
           '<td><b>'+esc(p.symbol)+' '+esc(dmy(exp))+' '+(+k)+' PE</b>'+(lv&&lv.spot?'<span class="sub dim">stock now '+px(lv.spot)+'</span>':'')+'</td><td data-l="Lot" class="r num">'+p.lot+'</td>'+
-          '<td data-l="Put price · bid / ask" class="r num">'+(lv?'<b>'+px(price)+'</b><span class="sub dim">'+px(lv.bid)+' / '+px(lv.ask)+'</span>':'–')+'</td>'+
+          '<td data-l="Put price · bid / ask" class="r num">'+(lv?'<b>'+px(price)+'</b><span class="sub dim">'+px(lv.bid)+' / '+px(lv.ask)+(lv.iv!=null?' · IV '+lv.iv+'%':'')+'</span>':'–')+'</td>'+
           '<td data-l="Entry" class="r num">'+(o?px(o.entry)+'<span class="sub dim">'+esc(o.entry_time)+' '+esc(o.entry_how||'ask')+'</span>':'–')+'</td><td data-l="+₹1,000 at" class="r num pos">'+(o?px(o.target):'–')+'</td><td data-l="-₹1,000 at" class="r num neg">'+(o?px(o.loss):'–')+'</td>'+
           '<td data-l="Stock SL (9:15 high)" class="r num neg">'+(f?px(f.high):'–')+'</td><td data-l="P&amp;L" class="r num '+(lv&&lv.pnl>=0?'pos':'neg')+'">'+(lv&&lv.pnl!=null?inr(lv.pnl):'–')+'</td></tr></tbody></table></div>';
         if(o){var step=1000/o.lot;h+='<div class="why mut" style="margin:0 0 8px">Stock at the signal ('+esc(s?s.candle:'')+' close): <b>'+px(s?s.close:null)+'</b> · stock at entry ('+esc(o.entry_time)+'): <b>'+px(o.stock_entry)+'</b> · strike '+(+o.strike)+' = the strike nearest the stock '+px(o.strike_ref)+(o.strike_ref_at?' ('+esc(o.strike_ref_at)+')':'')+'.<br>1 lot = '+o.lot+' qty, so a ₹1 move in the put is ₹'+o.lot.toLocaleString('en-IN')+'; ₹1,000 profit or loss is a move of only '+step.toFixed(2)+' in the put ('+px(o.entry)+' → '+px(o.target)+' / '+px(o.loss)+').</div>'}
+        var vi=j.ivinfo;
+        if((lv&&lv.iv!=null)||vi)h+='<div class="why mut" style="margin:0 0 8px">IV (implied volatility, from the put’s price): '+(lv&&lv.iv!=null?'put now <b>'+lv.iv+'%</b>'+(lv.iv_dhan!=null?' (Dhan’s option chain: '+lv.iv_dhan+'%)':''):'')+(o&&o.entry_iv!=null?' · at entry '+o.entry_iv+'%':'')+
+          (vi?' · '+esc(p.symbol)+' ATM IV '+vi.iv+'%'+(vi.ivp!=null?' · IVP <b>'+vi.ivp+'</b> · IVR <b>'+vi.ivr+'</b> ('+vi.n+' din)':' · IV history: '+(vi.n||0)+' din (IVR / IVP from 20)')+(vi.hv20!=null?' · HV20 '+vi.hv20+'%':'')+
+            (vi.mark==='high'?' · <span class="neg">▲ IV high: option costly, IV can fall even if the stock moves your way</span>':vi.mark==='low'?' · <span class="pos">▼ IV low: option cheap</span>':''):'')+'</div>';
         if(lv&&(lv.stale||(lv.spread!=null&&lv.spread>5)))h+='<div class="why mut" style="margin:0 0 8px">'+(lv.stale?'The last trade ('+px(lv.ltp)+') is outside the bid / ask, so it is an old price: the middle of bid and ask is shown. ':'')+(lv.spread!=null&&lv.spread>5?'Bid / ask gap is '+lv.spread+'%: few trades in this put, a fill can be far from this price.':'')+'</div>';
       }
       if(s&&!o&&j.note)h+='<div class="why mut" style="margin:0 0 8px">'+esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'.</div>';
@@ -1711,7 +1742,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     var o=C&&C.options; if(!o||!o.strikes||!o.strikes.length){optEl.innerHTML='';return}
     if(oi==null||oi>=o.strikes.length)oi=o.atm;
     var k=o.strikes[oi];
-    optEl.innerHTML='<div class="seg"><button type="button" id="dbOl">◀</button><button type="button" class="on" id="dbOce">'+(+k[0])+' CE <span id="dbPce">…</span></button><button type="button" class="on" id="dbOpe">'+(+k[0])+' PE <span id="dbPpe">…</span></button><button type="button" id="dbOr">▶</button></div><span class="mut">'+(oi===o.atm?'ATM':'strike '+(oi>o.atm?'+':'')+(oi-o.atm))+' · expiry '+esc(dmy(o.expiry))+((C.info||{}).lot?' · lot '+C.info.lot:'')+'</span>';
+    optEl.innerHTML='<div class="seg"><button type="button" id="dbOl">◀</button><button type="button" class="on" id="dbOce">'+(+k[0])+' CE <span id="dbPce">…</span></button><button type="button" class="on" id="dbOpe">'+(+k[0])+' PE <span id="dbPpe">…</span></button><button type="button" id="dbOr">▶</button></div><span class="mut">'+(oi===o.atm?'ATM':'strike '+(oi>o.atm?'+':'')+(oi-o.atm))+' · expiry '+esc(dmy(o.expiry))+((C.info||{}).lot?' · lot '+C.info.lot:'')+(C.ivinfo?' · ATM IV '+C.ivinfo.iv+'%'+(C.ivinfo.ivp!=null?' · IVP '+C.ivinfo.ivp+' · IVR '+C.ivinfo.ivr:' · IV history '+(C.ivinfo.n||0)+' din')+(C.ivinfo.mark==='high'?' <span class="neg">▲</span>':C.ivinfo.mark==='low'?' <span class="pos">▼</span>':''):'')+'</span>';
     document.getElementById('dbOl').onclick=function(){if(oi>0){oi--;optHtml()}};
     document.getElementById('dbOr').onclick=function(){if(oi<o.strikes.length-1){oi++;optHtml()}};
     optPrice();
@@ -1719,9 +1750,10 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function optPrice(){
     clearTimeout(otimer);
     var o=C&&C.options; if(!o||!modal.classList.contains('on'))return; var k=o.strikes[oi], ids=[k[1],k[2]].filter(Boolean);
-    fetch('/api/dash/quote?'+(o.seg==='BSE_FNO'?'b=':'n=')+ids.join(','),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
+    var sp=(C.info||{}).ltp!=null?C.info.ltp:C.last_close;
+    fetch('/api/dash/quote?'+(o.seg==='BSE_FNO'?'b=':'n=')+ids.join(',')+'&k='+k[0]+'&e='+encodeURIComponent(o.expiry||'')+(sp?'&s='+sp:'')+'&ce='+(k[1]||'')+'&pe='+(k[2]||''),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
       var q=j.q||{}, ce=document.getElementById('dbPce'), pe=document.getElementById('dbPpe');
-      function t(id){var x=q[id];return x?n2(x.ltp)+(x.chg!=null?' ('+sg(x.chg)+')':''):'–'}
+      function t(id){var x=q[id];return x?n2(x.ltp)+(x.chg!=null?' ('+sg(x.chg)+')':'')+(x.iv!=null?' · IV '+Math.round(x.iv):''):'–'}
       if(ce)ce.textContent=t(k[1]); if(pe)pe.textContent=t(k[2]);
     }).catch(function(){});
     otimer=setTimeout(optPrice,15000);
@@ -1954,7 +1986,7 @@ def home():
     osmsg = session.pop("osmsg", None)
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
-                                  max_opts=int(R.MAX_OPEN_OPTIONS), bt=load_backtest(), wk=load_json("weekly_latest.json"),
+                                  max_opts=int(R.MAX_OPEN_OPTIONS), ivs=_list_puts("ivs"), bt=load_backtest(), wk=load_json("weekly_latest.json"),
                                   tg_on=T.configured(read_env()), al=load_json("alerts_state.json"),
                                   trail_start=R.TRAIL_START, opt_target=R.OPT_TARGET, opt_sl_pct=R.OPT_SL_PCT,
                                   min_score=R.MIN_SCORE, max_new=R.MAX_NEW_PER_DAY, min_rr=R.MIN_RR_RESIST,

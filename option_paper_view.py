@@ -42,7 +42,7 @@ def live_of(t: dict) -> dict | None:
     cost = ask * lot
     out = {"at": q.get("at") or "", "bid": bid, "ask": q.get("ask") or 0, "mid": q.get("mid"), "price": price,
            "from_ltp": not bid > 0, "pnl": pnl, "pct": round(100 * pnl / cost, 1) if cost else None,
-           "spot": q.get("spot"), "sl_est": None, "sl_pnl": None, "sl_gap": None, "delta_guess": False}
+           "spot": q.get("spot"), "iv": q.get("iv"), "entry_iv": t.get("entry_iv"), "sl_est": None, "sl_pnl": None, "sl_gap": None, "delta_guess": False}
     mid, spot, sl = q.get("mid") or price, q.get("spot"), t.get("stock_sl")
     if spot and sl:
         delta = q.get("delta")
@@ -101,7 +101,7 @@ def view(led: dict, today: str, updated: str | None = None) -> dict:
 
 
 NOW = """{% macro now_cells(t) %}{% set n = t.now %}
-<td class="r num">{% if n %}{{ n.price|inr }}<span class="sub dim">{{ 'last traded' if n.from_ltp else 'bid' }} · {{ n.when }}{% if n.spot %} · stock {{ n.spot|inr }}{% endif %}</span>{% else %}–<span class="sub dim">shows after the next minute check</span>{% endif %}</td>
+<td class="r num">{% if n %}{{ n.price|inr }}<span class="sub dim">{{ 'last traded' if n.from_ltp else 'bid' }} · {{ n.when }}{% if n.spot %} · stock {{ n.spot|inr }}{% endif %}{% if n.iv %} · IV {{ '%.0f'|format(n.iv) }}%{% if n.entry_iv %} (entry {{ '%.0f'|format(n.entry_iv) }}%){% endif %}{% endif %}</span>{% else %}–<span class="sub dim">shows after the next minute check</span>{% endif %}</td>
 <td class="r num">{% if n %}<span class="{{ 'pos' if n.pnl>=0 else 'neg' }}">{{ n.pnl|inr }}</span><span class="sub {{ 'pos' if n.pnl>=0 else 'neg' }}">{{ '%+.1f'|format(n.pct) if n.pct is not none else '' }}% · {{ 'profit' if n.pnl>=0 else 'loss' }} if sold now</span>{% else %}–{% endif %}</td>
 {% endmacro %}{% macro now_sl(t) %}{% set n = t.now %}<td class="r num"><span class="neg">stock {{ t.stock_sl|inr }}</span>{% if n and n.sl_est is not none %}<span class="sub dim">option ≈ {{ n.sl_est|inr }} (estimate) · ≈ {{ n.sl_pnl|inr }} · stock {{ n.sl_gap }}% away</span>{% endif %}</td>
 {% endmacro %}"""
