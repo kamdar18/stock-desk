@@ -255,7 +255,7 @@ def test_minute_check_keeps_the_last_price_and_changes_no_exit():
     t = led["trades"][0]
     assert t["status"] == "OPEN"
     assert t["live"] | {} == {"at": "2026-12-14 11:07", "bid": 4.5, "ask": 4.6, "mid": 4.55, "ltp": 4.5,
-                              "spot": None, "delta": None, "gamma": None}
+                              "spot": None, "delta": None, "gamma": None, "iv": None}
 
 
 def test_near_expiry_rolls_to_next_month_within_7_days():
