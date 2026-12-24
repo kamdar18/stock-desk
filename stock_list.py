@@ -427,7 +427,9 @@ def _universe():
 def cmd_snap(force: bool = False):
     if not force and not market_open():
         return
-    if (HERE / "logs" / ".running").exists():
+    n = datetime.now()
+    first_prices = (9, 15) <= (n.hour, n.minute) <= (9, 20)    # the 1min tab's 9:16 prices: never skipped
+    if (HERE / "logs" / ".running").exists() and not first_prices:
         print("scan running, skipped")
         return
     import telegram_notify as T

@@ -53,7 +53,8 @@ PICK_AT = dtime(9, 16)
 EOD = dtime(15, 15)
 HISTORY = 60                    # days kept in the file
 MAX_MOVE = 20.0                 # % from yesterday's close: more than this is a split / bonus / bad close, not a loser
-LATE_PICK = dtime(9, 21)        # no 9:16 prices by now (server or check down, installed later): rank by today's open
+LATE_PICK = dtime(9, 21)        # no 9:16 prices by now (server, check or Dhan down, installed later): rebuild them
+REBUILD_N = 40                  # F&O stocks most down at the open whose 9:15 1-minute candle is read for a rebuild
 VERSION = 3                     # a state file of an older version is started again for today
 
 
@@ -118,6 +119,30 @@ def rank_losers(snap: dict, lots: dict, n: int = 5, max_move: float = MAX_MOVE) 
 
 def odd_moves(snap: dict, lots: dict, max_move: float = MAX_MOVE) -> list:
     return sorted(f"{r['symbol']} {r['chg']:+.1f}%" for r in moves(snap, lots) if abs(r["chg"]) > max_move)
+
+
+def rebuild_916(snapfile: dict, lots: dict, day: str, candles, n: int = REBUILD_N) -> dict | None:
+    """9:16 prices rebuilt from the 9:15 1-minute candle's close, when the Stock list saved none (Hardik, 24 Dec:
+    none were saved and the tab had no pick). Only the n F&O stocks most down at today's open are read (the
+    9:16 No. 1 loser is among them unless a stock moved more than the others in its first minute).
+    candles(security id) -> today's 1-minute candles. None when nothing could be read."""
+    sf = snapfile or {}
+    prev, opn = sf.get("prev") or {}, sf.get("open") or {}
+    ids = {v: k for k, v in (sf.get("ids") or {}).items()}
+    gaps = [(pct(opn.get(s), prev.get(s)), s) for s in opn if s in lots and s in ids]
+    gaps = sorted(g for g in gaps if g[0] is not None)[:n]
+    ltp = {}
+    for _, sym in gaps:
+        try:
+            c = candles(str(ids[sym]))
+        except Exception:
+            continue
+        first = next((x for x in c or [] if x[0] == "09:15"), None)
+        if first:
+            ltp[sym] = first[4]
+    if not ltp:
+        return None
+    return {"t": f"{day} 09:16:00", "ltp": ltp, "prev": prev, "source": "1-min"}
 
 
 def pick_snap(snapfile: dict, day: str, now: datetime | None = None) -> dict | None:
@@ -350,6 +375,10 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     # the pick, once
     if not st.get("pick"):
         ps = pick_snap(snapfile, today, now)
+        if not ps and now.time() >= LATE_PICK and not st.get("rebuild_tried"):
+            st["rebuild_tried"] = hm
+            ps = rebuild_916(snapfile, lots, today, stock_candles)
+            say(f"  no 9:16 prices saved: rebuilt from 1-min candles: {'ok' if ps else 'nothing read'}")
         if not ps:
             st["note"] = ("waiting for the 9:16 Stock list prices" if now.time() < LATE_PICK else
                           "no 9:16 Stock list prices were saved today, so no pick today; it starts again at 9:16 "
