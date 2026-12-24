@@ -114,7 +114,7 @@ def test_check_full_day():
     assert st["pick"]["symbol"] == "SRF" and st["pick"]["lot"] == 200 and st["first"]["red"] is False
     assert st["signal"] is None and st["opt"] is None
     assert st["live"]["strike"] == 2500.0 and st["expiry"] == "2026-12-29"      # nearest expiry, no roll
-    assert st["puts"]["SRF"] == [2500.0, "2026-12-29", 30.0]
+    assert st["puts"]["SRF"] == [2500.0, "2026-12-29", 30.0, 30.0, 35.0, 25.0, 5.0]     # plain quote: no ask
     stock = stock + [["09:16", 2510, 2512, 2502, 2505], ["09:17", 2505, 2506, 2488, 2490]]
     st = run(st, datetime(2026, 12, 23, 9, 18, 5), api, stock)
     assert st["signal"]["candle"] == "09:17"
@@ -287,3 +287,43 @@ def test_pick_uses_daily_close_when_dhan_prev_jumps():
                   say=lambda m: None, stock_candles=lambda sid: [], opt_candles=lambda sid: [],
                   closes={"BOSCHLTD": 3000.0})
     assert st["pick"]["symbol"] == "SRF"
+
+
+def test_put_row_entry_is_ask_and_levels_for_one_lot():
+    assert FM.put_row(2500.0, "2026-12-29", {"ltp": 34.65, "bid": 34.6, "ask": 34.7}, 200) == \
+        [2500.0, "2026-12-29", 34.65, 34.7, 39.7, 29.7, 5.0]
+    # SAGILITY: lot 12000, so Rs 1,000 is less than 2 ticks on the put
+    assert FM.put_row(40.0, "2026-12-29", {"ltp": 0.54, "bid": 0.53, "ask": 0.55}, 12000) == \
+        [40.0, "2026-12-29", 0.54, 0.55, 0.65, 0.45, 0.08]
+    assert FM.put_row(40.0, "2026-12-29", {}, 12000) == [40.0, "2026-12-29", None, None, None, None, None]
+    assert FM.put_row(40.0, "2026-12-29", {"ltp": 0.54}, None)[3:6] == [0.54, None, None]
+
+
+def test_list_puts_use_full_quote_ask():
+    class Full(FakeApi):
+        def oi_quotes(self, fno_ids=(), bse_fno_ids=()):
+            return {("NSE_FNO", str(i)): {"ltp": 30.0, "bid": 29.9, "ask": 30.1} for i in fno_ids}
+    st = run(FM.new_day(None, DAY), datetime(2026, 12, 23, 9, 16, 10), Full(), [["09:15", 2500, 2525, 2495, 2510]])
+    assert st["puts"]["SRF"] == [2500.0, "2026-12-29", 30.0, 30.1, 35.1, 25.1, 5.0]
+
+
+def test_full_quote_reads_best_bid_and_ask():
+    import dhan_api
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"status": "success", "data": {"NSE_FNO": {"10": {
+                "last_price": 0.54, "oi": 100, "ohlc": {"close": 0.6},
+                "depth": {"buy": [{"price": 0.53, "quantity": 12000}], "sell": [{"price": 0.55, "quantity": 24000}]}},
+                "11": {"last_price": 2.0}}}}
+
+    class Sess:
+        def post(self, *a, **k):
+            return Resp()
+
+    api = dhan_api.DhanData("c", "t", session=Sess(), sleep=lambda s: None)
+    q = api.oi_quotes(fno_ids=[10, 11])
+    assert q[("NSE_FNO", "10")]["bid"] == 0.53 and q[("NSE_FNO", "10")]["ask"] == 0.55
+    assert q[("NSE_FNO", "11")]["bid"] == 0.0 and q[("NSE_FNO", "11")]["ask"] == 0.0

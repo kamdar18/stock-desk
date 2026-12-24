@@ -758,7 +758,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 .slnone{padding:12px;color:var(--mut);font-size:13px;background:var(--panel)}
 .chtr{cursor:pointer}.chtr.on td{background:#6366f122}
 .stk{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px;margin-right:4px}.stk.g{background:#22c55e33;color:#bbf7d0}.stk.r{background:#f43f5e33;color:#fecdd3}
-.slrow{cursor:pointer;flex-wrap:wrap}.slsub{flex-basis:100%;font-size:11px;color:var(--mut);margin-top:2px}.slsub .k{color:var(--dim);margin-right:2px}
+.slrow{cursor:pointer;flex-wrap:wrap}.slsub{flex-basis:100%;font-size:11px;color:var(--mut);margin-top:2px}.slsub .k{color:var(--dim);margin-right:2px}.slpl{color:var(--txt,#e5e7eb)}.slpl .warn{color:#fbbf24}
 .tfc{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:99px}.tfc.g{background:#22c55e33;color:#bbf7d0}.tfc.r{background:#f43f5e33;color:#fecdd3}.tfc.n{background:#94a3b833;color:var(--mut)}
 .sltf{flex-basis:100%;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:6px}.sltf span{text-align:center;font-size:11px;font-weight:700;border-radius:6px;padding:3px 0;background:#94a3b822;color:var(--mut)}.sltf span.g{background:#22c55e33;color:#bbf7d0}.sltf span.r{background:#f43f5e33;color:#fecdd3}
 .sltbl{width:100%;border-collapse:collapse;font-size:13px}.sltbl th{cursor:pointer;text-align:left;font-size:12px;color:var(--mut);padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}.sltbl th.on{color:var(--txt,#fff)}
@@ -1408,13 +1408,18 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function panel(r){return '<div class="sltf">'+TFS.map(function(n,i){var x=(r.t||[])[i];return '<span class="'+(x>0?'g':x<0?'r':'')+'">'+n+' '+(x>0?'▲':x<0?'▼':'–')+'</span>'}).join('')+'</div>'}
   function vol(v){if(v==null)return '–';return v>=1e7?(v/1e7).toFixed(1)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(0)+'K':String(v)}
   function sub(r){var p=[];if(r.streak)p.push('<span class="k">1D</span>'+chip(r.streak));if(r.s15)p.push('<span class="k">15m</span>'+chip(r.s15,'15-minute'));
-    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');if(r.pe&&r.chg<0)p.push(pe(r));return p.length?'<div class="slsub">'+p.join(' ')+'</div>':''}
+    if(r.of)p.push('<span class="k">Trend</span>'+tcount(r));if(r.rvol!=null)p.push('<span class="k">RVOL</span>'+r.rvol+'x');if(r.pe&&r.chg<0)p.push(pe(r));return (p.length?'<div class="slsub">'+p.join(' ')+'</div>':'')+(r.pe&&r.chg<0?plv(r):'')}
   function tint(c,pos){var a=Math.min(Math.abs(c)/3,1)*0.32+0.06;return 'background:rgba('+(pos?'34,197,94,':'244,63,94,')+a.toFixed(2)+')'}
   function rows(list,pos){
     if(!list.length)return '<div class="slnone">None</div>';
     return list.map(function(r){return '<div class="slrow" data-s="'+esc(r.symbol)+'" style="'+tint(r.chg,pos)+'"><b>'+esc(r.symbol)+fno(r)+'</b><span class="num">'+sg(r.chg)+'</span>'+sub(r)+(openSym[r.symbol]?panel(r):'')+'</div>'}).join('');
   }
   function fno(r){return r.lot?' <span class="fno" title="Has stock options (F&amp;O) on NSE · lot size '+r.lot+'">F&amp;O '+r.lot+'</span>':''}
+  function m2(x){return (+x).toFixed(2)}
+  function plv(r){var p=r.pe;if(!p||p[3]==null||p[4]==null||p[5]==null||!r.lot)return '';
+    var up=Math.round((p[4]-p[3])*r.lot),dn=Math.round((p[3]-p[5])*r.lot),tiny=p[6]!=null&&p[6]<0.1;
+    return '<div class="slsub slpl" title="Money levels for 1 lot ('+r.lot+' qty) under your ₹1,000 rule, not a buy signal. Entry = the put’s ask now. In ₹0.05 steps the levels give +₹'+up+' / −₹'+dn+' before charges.'+'"><span class="k">1 lot ₹1k</span> Entry ₹'+m2(p[3])+' · Tgt ₹'+m2(p[4])+' · SL ₹'+m2(p[5])+
+      (tiny?'<br><span class="warn">₹1,000 = only ₹'+m2(p[6])+' on the put (lot '+r.lot+'), smaller than 2 ticks, so these levels make +₹'+up+' / −₹'+dn+' and the bid-ask can eat it</span>':'')+'</div>'}
   function pe(r){var p=r.pe;if(!p)return '';return '<span class="k">ATM</span><span class="fno" title="Nearest-expiry put nearest the stock price ('+esc(p[1])+')">'+(+p[0]).toString()+' PE'+(p[2]!=null?' ₹'+(+p[2]).toFixed(2):'')+'</span>'}
   var COLS=[['symbol','Symbol'],['lot','F&O lot'],['ltp','Close'],['chg','% chg'],['vol','Volume'],['rvol','RVOL'],['streak','1D streak'],['s15','15m streak'],['up','Trend']];
   function table(list){
@@ -1450,6 +1455,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     h+='<p class="dim" style="font-size:12px;margin-top:10px">'+(j.fno_ready?'<span class="fno">F&amp;O 750</span> = the stock has stock options on NSE, lot size 750 (from Dhan’s scrip list); no mark = no options. ':'F&amp;O marks appear once a scan has downloaded Dhan’s scrip list. ')+'🚀x5 = 5 candles in a row closed green (close above open), 🔴x5 = red in a row; 1D on daily candles, 15m on 15-minute candles. '+
       (j.streak_as_of?'Daily candles to '+esc(j.streak_as_of)+(j.open?', today’s candle counted as it forms.':'.'):'Daily streaks appear after the next 3:45 PM scan.')+
       ' Trend 4/6 = 4 of 5m, 15m, 1H, 4H, 1D, 1W have the close above the 20 EMA'+(st.view==='table'?'':'; tap a stock to see which')+'. '+
+      (j.puts&&st.view!=='table'?'ATM 2500 PE ₹34.70 = nearest-expiry put nearest the stock price. "1 lot ₹1k" = money levels for 1 lot under your ₹1,000 rule (entry = the put’s ask now, Tgt = +₹1,000, SL = −₹1,000), not a buy signal. ':'')+
       (j.frames_time?'Trend, 15m streak and volume at '+esc(j.frames_time.slice(11,16))+' · '+esc(j.frames_time.slice(0,10))+', updated every 15 minutes in market hours.':'Trend, 15m streak and volume appear after the first 15-minute update.')+
       ' This list helps you find stocks; it is not a buy rule.</p>';
     body.innerHTML=h;
