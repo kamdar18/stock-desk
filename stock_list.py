@@ -430,7 +430,7 @@ def cmd_snap(force: bool = False):
     n = datetime.now()
     first_prices = (9, 15) <= (n.hour, n.minute) <= (9, 20)    # the 1min tab's 9:16 prices: never skipped
     if (HERE / "logs" / ".running").exists() and not first_prices:
-        print("scan running, skipped")
+        print(f"{n:%Y-%m-%d %H:%M} scan running, skipped")
         return
     import telegram_notify as T
     from dhan_api import DhanData, DhanError

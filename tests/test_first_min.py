@@ -253,7 +253,13 @@ def test_rebuild_916_from_first_minute_when_nothing_saved():
     assert st["pick"]["symbol"] == "LUPIN" and st["pick"]["source"] == "1-min" and st["rebuild_tried"] == "10:40"
     st2 = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 10, 40, 5), sf, LOTS, {},
                    say=lambda m: None, stock_candles=lambda sid: [], opt_candles=lambda sid: [])
-    assert st2["pick"] is None and st2["rebuild_tried"] and "no pick today" in st2["note"]
+    assert st2["pick"] is None and st2["rebuild_tries"] == 1 and "no pick today" in st2["note"]
+    st2 = FM.check(FakeApi(), st2, datetime(2026, 12, 23, 10, 41, 5), sf, LOTS, {}, say=lambda m: None,
+                   stock_candles=stock, opt_candles=lambda sid: [])
+    assert st2["pick"] is None and st2["rebuild_tries"] == 1                     # next try only after 3 minutes
+    st2 = FM.check(FakeApi(), st2, datetime(2026, 12, 23, 10, 43, 5), sf, LOTS, {}, say=lambda m: None,
+                   stock_candles=stock, opt_candles=lambda sid: [])
+    assert st2["pick"]["symbol"] == "LUPIN" and st2["rebuild_tries"] == 2
 
 
 def test_snap_not_skipped_for_scan_at_916():

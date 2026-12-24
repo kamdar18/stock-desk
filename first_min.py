@@ -375,10 +375,14 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     # the pick, once
     if not st.get("pick"):
         ps = pick_snap(snapfile, today, now)
-        if not ps and now.time() >= LATE_PICK and not st.get("rebuild_tried"):
-            st["rebuild_tried"] = hm
+        tries = st.get("rebuild_tries") or 0
+        last_try = st.get("rebuild_tried") or ""
+        due = not last_try or (int(hm[:2]) * 60 + int(hm[3:])) - (int(last_try[:2]) * 60 + int(last_try[3:])) >= 3
+        if not ps and now.time() >= LATE_PICK and tries < 5 and due:
+            # Dhan can refuse calls while a scan runs: try again every 3 minutes, 5 times at most
+            st["rebuild_tried"], st["rebuild_tries"] = hm, tries + 1
             ps = rebuild_916(snapfile, lots, today, stock_candles)
-            say(f"  no 9:16 prices saved: rebuilt from 1-min candles: {'ok' if ps else 'nothing read'}")
+            say(f"  no 9:16 prices saved: rebuilt from 1-min candles: {'ok' if ps else 'nothing read'} (try {tries + 1})")
         if not ps:
             st["note"] = ("waiting for the 9:16 Stock list prices" if now.time() < LATE_PICK else
                           "no 9:16 Stock list prices were saved today, so no pick today; it starts again at 9:16 "
