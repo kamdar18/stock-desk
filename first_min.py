@@ -55,7 +55,7 @@ HISTORY = 60                    # days kept in the file
 MAX_MOVE = 20.0                 # % from yesterday's close: more than this is a split / bonus / bad close, not a loser
 LATE_PICK = dtime(9, 21)        # no 9:16 prices by now (server, check or Dhan down, installed later): rebuild them
 REBUILD_N = 40                  # F&O stocks most down at the open whose 9:15 1-minute candle is read for a rebuild
-VERSION = 3                     # a state file of an older version is started again for today
+VERSION = 4                     # a state file of an older version is started again for today
 
 
 def _until() -> int:
@@ -346,8 +346,18 @@ def candles_1m(api, sec_id: str, seg: str, inst: str, day: date) -> list:
 
 
 # ---------------------------------------------------------------- one check
+def fix_prev(prev: dict, closes: dict | None, gap: float = 0.03) -> dict:
+    """Previous closes with any that is more than `gap` off the daily candles' close replaced by that close."""
+    out = dict(prev or {})
+    for s, ref in (closes or {}).items():
+        p = out.get(s)
+        if p and ref and abs(float(p) / float(ref) - 1) > gap:
+            out[s] = ref
+    return out
+
+
 def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table: dict | None = None,
-          say=print, stock_candles=None, opt_candles=None) -> dict:
+          say=print, stock_candles=None, opt_candles=None, closes: dict | None = None) -> dict:
     """One minute's work on today's state. api: a DhanData. stock_candles / opt_candles: fetchers (for tests)."""
     day = now.date()
     today = day.isoformat()
@@ -388,6 +398,7 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
                           "no 9:16 Stock list prices were saved today, so no pick today; it starts again at 9:16 "
                           "on the next market day")
             return st
+        ps = dict(ps, prev=fix_prev(ps.get("prev"), closes))   # a jumpy Dhan previous close (BOSCHLTD 24 Dec)
         board = list_losers(ps, snapfile, lots, n=12)          # the Stock list's Declines column, in its order
         top = [r for r in board if r["chg"] >= -MAX_MOVE][:5]
         if not board:                                            # (no sectors in the file: plain ranking)
@@ -414,7 +425,7 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     fin = finished(st.get("candles") or [], now)
     if fin and fin[0][0] == "09:15":
         _, o, h, l, c = fin[0]
-        st["first"] = {"open": o, "high": h, "low": l, "close": c, "red": c < o}
+        st["first"] = {"open": o, "high": h, "low": l, "close": c, "red": c < o, "flat": c == o}
 
     # signal
     rule = st.get("rule") or {"until": _until(), "below": _below()}
@@ -546,7 +557,8 @@ def main(argv: list) -> None:
                                    (old or {}) | {"pick": None}, now.date().isoformat())
     time.sleep(1.1)                      # the Stock list's quote call ran just before (1 request a second)
     st = check(api, st, now, _load(SNAP_FILE), SL.fno_lots(), option_table(),
-               say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"))
+               say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"),
+               closes=SL.yesterday_closes(_load(SL.STREAK_FILE), now.date().isoformat()))
     _save(STATE_FILE, st)
 
 

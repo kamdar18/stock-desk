@@ -265,3 +265,25 @@ def test_rebuild_916_from_first_minute_when_nothing_saved():
 def test_snap_not_skipped_for_scan_at_916():
     src = open(SL.__file__).read()
     assert "first_prices = (9, 15) <= (n.hour, n.minute) <= (9, 20)" in src
+
+
+def test_dhan_prev_close_off_daily_close_is_replaced():
+    closes = SL.yesterday_closes({"as_of": "2026-12-23", "close": {"BOSCHLTD": [2990, 3000.0, 2900], "SRF": [1, 2584.0, 1]}}, "2026-12-24")
+    assert closes == {"BOSCHLTD": 3000.0, "SRF": 2584.0}
+    assert SL.yesterday_closes({"as_of": "2026-12-24", "close": {"SRF": [1, 2500.0, 2584.0]}}, "2026-12-24") == {"SRF": 2584.0}
+    now = datetime(2026, 12, 24, 9, 16, 4)
+    f = SL.add_snapshot(None, {"BOSCHLTD": {"ltp": 2980.0, "prev_close": 3270.0}, "SRF": {"ltp": 2500.0, "prev_close": 2590.0}},
+                        {}, now, closes)
+    assert f["prev"] == {"BOSCHLTD": 3000.0, "SRF": 2590.0} and f["prev_fixed"] == {"BOSCHLTD": [3270.0, 3000.0]}
+    assert f["s916"]["prev"]["BOSCHLTD"] == 3000.0
+
+
+def test_pick_uses_daily_close_when_dhan_prev_jumps():
+    sf = snapfile()
+    sf["prev"]["BOSCHLTD"], sf["sector"]["BOSCHLTD"], sf["ids"]["555"] = 3270.0, "Auto", "BOSCHLTD"
+    sf["snaps"][1]["ltp"]["BOSCHLTD"] = 2980.0                                   # -8.9% on Dhan's close
+    lots = dict(LOTS, BOSCHLTD=500)
+    st = FM.check(FakeApi(), FM.new_day(None, DAY), datetime(2026, 12, 23, 9, 16, 10), sf, lots, {},
+                  say=lambda m: None, stock_candles=lambda sid: [], opt_candles=lambda sid: [],
+                  closes={"BOSCHLTD": 3000.0})
+    assert st["pick"]["symbol"] == "SRF"

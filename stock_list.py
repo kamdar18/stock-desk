@@ -396,14 +396,37 @@ def _save(path: Path, data: dict):
     tmp.replace(path)
 
 
-def add_snapshot(snapfile: dict | None, quotes: dict, meta: dict, now: datetime) -> dict:
-    """Add one set of live prices. quotes: {symbol: {"ltp", "prev_close", "open"}}. A new day starts a new file."""
+PREV_GAP = 0.03       # Dhan's previous close this far off the daily candles' close: the daily close is used
+
+
+def yesterday_closes(streakfile: dict | None, day: str) -> dict:
+    """{symbol: the last close before `day`} from the daily candles (stock_list.py streaks). Its "close" rows are
+    [open, close, previous close] of its as_of day, which can be `day` itself when a scan ran during the day."""
+    sf = streakfile or {}
+    as_of, rows = sf.get("as_of") or "", sf.get("close") or {}
+    if not as_of or as_of > day:
+        return {}
+    k = 2 if as_of == day else 1
+    return {s: v[k] for s, v in rows.items() if isinstance(v, list) and len(v) > k and v[k]}
+
+
+def add_snapshot(snapfile: dict | None, quotes: dict, meta: dict, now: datetime, closes: dict | None = None) -> dict:
+    """Add one set of live prices. quotes: {symbol: {"ltp", "prev_close", "open"}}. A new day starts a new file.
+    closes: yesterday's closes from the daily candles. Dhan's previous close for a stock can jump during the day
+    (BOSCHLTD on 23-24 Dec: -94%, +10%, -9% on the same prices); when it is more than 3% off the daily close,
+    the daily close is used and the two are kept in "prev_fixed"."""
     day = now.strftime("%Y-%m-%d")
     f = snapfile if (snapfile or {}).get("date") == day else {"date": day, "open": {}, "prev": {}, "snaps": []}
     f["sector"], f["large"] = meta.get("sector") or {}, sorted(meta.get("large") or [])
+    closes = closes or {}
     for s, q in quotes.items():
         if q.get("prev_close"):
-            f["prev"][s] = q["prev_close"]
+            ref = closes.get(s)
+            if ref and abs(float(q["prev_close"]) / float(ref) - 1) > PREV_GAP:
+                f["prev"][s] = ref
+                f.setdefault("prev_fixed", {})[s] = [q["prev_close"], ref]
+            else:
+                f["prev"][s] = q["prev_close"]
         if q.get("open"):                 # stays 0 until the stock trades; keep the first real open
             f["open"].setdefault(s, q["open"])
     stamp = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -456,7 +479,7 @@ def cmd_snap(force: bool = False):
     if not q:
         print(f"{datetime.now():%Y-%m-%d %H:%M} no prices from Dhan")
         return
-    f = add_snapshot(old, q, meta, datetime.now())
+    f = add_snapshot(old, q, meta, datetime.now(), yesterday_closes(_load(STREAK_FILE), datetime.now().strftime("%Y-%m-%d")))
     f["ids"] = by_id
     _save(SNAP_FILE, f)
 
