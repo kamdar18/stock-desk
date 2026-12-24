@@ -46,6 +46,7 @@ STATE_FILE = HERE / "reports" / "first_min.json"
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"
 SCRIP_FILE = HERE / "dhan_scrip_master.csv"
 OPT_TABLE = HERE / "reports" / "first_min_options.pkl"     # the scrip list's stock puts, parsed once a day
+CALL_TABLE = HERE / "reports" / "first_min_calls.pkl"      # and its stock calls (Stock list Advances)
 RISK = 1000.0                   # Rs: profit and loss levels for 1 lot
 TICK = 0.05
 FIRST = 9 * 60 + 15             # 9:15
@@ -87,7 +88,7 @@ def levels(entry: float, lot: int, risk: float = RISK) -> dict:
 
 
 def put_row(strike: float, expiry: str, q: dict | None, lot: int | None) -> list:
-    """One Stock list put: [strike, expiry, price, entry, +Rs 1,000 at, -Rs 1,000 at, Rs per lot move].
+    """One Stock list put or call (same math, both are bought): [strike, expiry, price, entry, +Rs 1,000 at, -Rs 1,000 at, Rs per lot move].
     price: last trade, or the bid-ask middle when the last trade is outside it. entry: the ask (what a buy now
     pays), else the price. The two levels are where 1 lot makes +/- Rs 1,000 (in Rs 0.05 steps), as on the 1min
     tab. They are money levels for 1 lot, not a signal. None in the places that can't be worked out."""
@@ -305,8 +306,9 @@ def new_day(old: dict | None, day: str) -> dict:
             "puts": {}, "puts_time": None, "rule": {"until": _until(), "below": _below()}}
 
 
-def option_table(scrip_file: Path = SCRIP_FILE, cache: Path = OPT_TABLE) -> dict:
-    """{symbol: {expiry: [(strike, security id)]}} of NSE stock puts, from Dhan's scrip list (parsed once per file)."""
+def option_table(scrip_file: Path = SCRIP_FILE, cache: Path = OPT_TABLE, kind: str = "PE") -> dict:
+    """{symbol: {expiry: [(strike, security id)]}} of NSE stock puts (kind="CE": calls), from Dhan's scrip list
+    (parsed once per file)."""
     try:
         key = [str(scrip_file), scrip_file.stat().st_mtime, scrip_file.stat().st_size]
     except OSError:
@@ -326,7 +328,7 @@ def option_table(scrip_file: Path = SCRIP_FILE, cache: Path = OPT_TABLE) -> dict
         return {}
     if not set(cols) <= set(df.columns):
         return {}
-    df = df[(df.SEM_EXM_EXCH_ID == "NSE") & (df.SEM_INSTRUMENT_NAME == "OPTSTK") & (df.SEM_OPTION_TYPE == "PE")]
+    df = df[(df.SEM_EXM_EXCH_ID == "NSE") & (df.SEM_INSTRUMENT_NAME == "OPTSTK") & (df.SEM_OPTION_TYPE == kind)]
     exp = pd.to_datetime(df.SEM_EXPIRY_DATE, errors="coerce")
     table = {}
     for sym, e, k, sid in zip(df.SEM_TRADING_SYMBOL.astype(str), exp, df.SEM_STRIKE_PRICE, df.SEM_SMST_SECURITY_ID):
@@ -373,7 +375,8 @@ def fix_prev(prev: dict, closes: dict | None, gap: float = 0.03) -> dict:
 
 
 def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table: dict | None = None,
-          say=print, stock_candles=None, opt_candles=None, closes: dict | None = None) -> dict:
+          say=print, stock_candles=None, opt_candles=None, closes: dict | None = None,
+          call_table: dict | None = None) -> dict:
     """One minute's work on today's state. api: a DhanData. stock_candles / opt_candles: fetchers (for tests)."""
     day = now.date()
     today = day.isoformat()
@@ -382,17 +385,19 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     opt_candles = opt_candles or (lambda sid: candles_1m(api, sid, "NSE_FNO", "OPTSTK", day))
     snapfile = snapfile or {}
 
-    # ATM put beside every F&O stock in the Stock list (one quote call)
+    # ATM put (and call) beside every F&O stock in the Stock list (one quote call for both)
     last = ((snapfile.get("snaps") or [{}])[-1] or {}).get("ltp") or {} if snapfile.get("date") == today else {}
     if table and last:
         puts = atm_puts({s: v for s, v in table.items() if s in lots}, last, today)
-        ids = [v[2] for v in puts.values()]
+        calls = atm_puts({s: v for s, v in (call_table or {}).items() if s in lots}, last, today)
+        ids = [v[2] for v in puts.values()] + [v[2] for v in calls.values()]
         try:      # the full quote has the bid / ask too; the plain one only the last price
             q = api.oi_quotes(fno_ids=ids) if hasattr(api, "oi_quotes") else api.quotes(fno_ids=ids)
         except Exception as e:
             q = {}
             say(f"  puts quote: {str(e)[:100]}")
         st["puts"] = {s: put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)) for s, (k, e, sid) in puts.items()}
+        st["calls"] = {s: put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)) for s, (k, e, sid) in calls.items()}
         st["puts_time"] = hm
 
     if now.time() < PICK_AT:
@@ -574,6 +579,7 @@ def main(argv: list) -> None:
                                    (old or {}) | {"pick": None}, now.date().isoformat())
     time.sleep(1.1)                      # the Stock list's quote call ran just before (1 request a second)
     st = check(api, st, now, _load(SNAP_FILE), SL.fno_lots(), option_table(),
+               call_table=option_table(cache=CALL_TABLE, kind="CE"),
                say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"),
                closes=SL.yesterday_closes(_load(SL.STREAK_FILE), now.date().isoformat()))
     _save(STATE_FILE, st)
