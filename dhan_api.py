@@ -26,6 +26,15 @@ class DhanError(RuntimeError):
     pass
 
 
+def _best(v: dict, side: str) -> float:
+    """Best price on one side of a full quote's market depth, 0 when there is none."""
+    rows = ((v.get("depth") or {}).get(side) or [])
+    try:
+        return float((rows[0] or {}).get("price") or 0) if rows else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class DhanData:
     _quote_lock = threading.Lock()
     _oc_lock = threading.Lock()
@@ -89,8 +98,8 @@ class DhanData:
         return out
 
     def oi_quotes(self, fno_ids=(), bse_fno_ids=()) -> dict:
-        """{(segment, security_id_str): {"ltp", "prev_close", "oi"}} for F&O contracts (open interest), from the
-        full market quote, up to 1000 ids per segment."""
+        """{(segment, security_id_str): {"ltp", "prev_close", "oi", "bid", "ask"}} for F&O contracts (open interest
+        and the best bid / ask from the market depth), from the full market quote, up to 1000 ids per segment."""
         body = {}
         for seg, ids in (("NSE_FNO", fno_ids), ("BSE_FNO", bse_fno_ids)):
             ids = [int(x) for x in ids if str(x).strip().isdigit()][:1000]
@@ -108,7 +117,8 @@ class DhanData:
                 if v.get("last_price"):
                     prev = (v.get("ohlc") or {}).get("close")
                     out[(seg, str(sid))] = {"ltp": float(v["last_price"]), "prev_close": float(prev) if prev else None,
-                                            "oi": float(v["oi"]) if v.get("oi") is not None else None}
+                                            "oi": float(v["oi"]) if v.get("oi") is not None else None,
+                                            "bid": _best(v, "buy"), "ask": _best(v, "sell")}
         return out
 
     # ------------------------------------------------------------ option chain

@@ -86,6 +86,22 @@ def levels(entry: float, lot: int, risk: float = RISK) -> dict:
     return {"target": tick_up(entry + step), "loss": max(TICK, tick_down(entry - step))}
 
 
+def put_row(strike: float, expiry: str, q: dict | None, lot: int | None) -> list:
+    """One Stock list put: [strike, expiry, price, entry, +Rs 1,000 at, -Rs 1,000 at, Rs per lot move].
+    price: last trade, or the bid-ask middle when the last trade is outside it. entry: the ask (what a buy now
+    pays), else the price. The two levels are where 1 lot makes +/- Rs 1,000 (in Rs 0.05 steps), as on the 1min
+    tab. They are money levels for 1 lot, not a signal. None in the places that can't be worked out."""
+    q = q or {}
+    if not q.get("ltp") and not q.get("ask"):
+        return [strike, expiry, None, None, None, None, None]
+    price, _ = fair({"bid": q.get("bid") or 0, "ask": q.get("ask") or 0, "ltp": q.get("ltp") or 0})
+    entry = q.get("ask") or price
+    if not lot or not entry:
+        return [strike, expiry, price or None, entry or None, None, None, None]
+    lv = levels(entry, lot)
+    return [strike, expiry, price, entry, lv["target"], lv["loss"], round(RISK / lot, 2)]
+
+
 def pct(ltp, ref):
     try:
         return round((float(ltp) / float(ref) - 1) * 100, 2) if ref and float(ref) > 0 and ltp else None
@@ -370,12 +386,13 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     last = ((snapfile.get("snaps") or [{}])[-1] or {}).get("ltp") or {} if snapfile.get("date") == today else {}
     if table and last:
         puts = atm_puts({s: v for s, v in table.items() if s in lots}, last, today)
-        try:
-            q = api.quotes(fno_ids=[v[2] for v in puts.values()])
+        ids = [v[2] for v in puts.values()]
+        try:      # the full quote has the bid / ask too; the plain one only the last price
+            q = api.oi_quotes(fno_ids=ids) if hasattr(api, "oi_quotes") else api.quotes(fno_ids=ids)
         except Exception as e:
             q = {}
             say(f"  puts quote: {str(e)[:100]}")
-        st["puts"] = {s: [k, e, (q.get(("NSE_FNO", sid)) or {}).get("ltp")] for s, (k, e, sid) in puts.items()}
+        st["puts"] = {s: put_row(k, e, q.get(("NSE_FNO", sid)), lots.get(s)) for s, (k, e, sid) in puts.items()}
         st["puts_time"] = hm
 
     if now.time() < PICK_AT:

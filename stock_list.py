@@ -319,7 +319,8 @@ def build_view(snapfile: dict | None, streakfile: dict | None, group: str = ALL,
     (flat ones too) for the sortable table. lots: {symbol: F&O lot size}; each row's "lot" is None for a
     stock without options. fno=True keeps only the stocks with stock options (counts, fastest up/down,
     sectors and table alike); with no F&O list yet it shows everything and "fno" comes back False.
-    puts: {symbol: [strike, expiry, last price]} from first_min.py; each row's "pe" is that or None."""
+    puts: {symbol: [strike, expiry, price, entry, +Rs 1,000 at, -Rs 1,000 at, Rs per lot move]} from
+    first_min.py (put_row; older files have only the first three); each row's "pe" is that or None."""
     lots = lots or {}
     puts = puts or {}
     fno = bool(fno and lots)
