@@ -1286,7 +1286,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   function load(){
     fetch('/api/prices?s='+encodeURIComponent(syms.join(','))+'&f='+encodeURIComponent(fids.join(',')),{credentials:'same-origin'}).then(function(r){
       if(r.status===401){txt.textContent='Signed out — reload';dot.className='ldot';throw 'auth'}return r.json()}).then(function(j){
-      if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';dot.className='ldot';later(60000);return}
+      if(j.prices&&j.prices._error){txt.textContent='Prices unavailable';txt.title='Dhan: '+j.prices._error;dot.className='ldot';later(60000);return}
       isOpen=!!j.open; stamp=j.time; paint(j.prices||{},j.fno||{});
       txt.textContent=(j.open?'Live · ':'Market closed · ')+j.time; dot.className='ldot'+(j.open?' on':'');
       later(j.open?15000:300000);
@@ -1531,7 +1531,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
         '<div class="dim" style="font-size:11.5px;margin-top:3px">Next: '+(p.top||[]).slice(1).map(function(x){return esc(x.symbol)+' '+x.chg.toFixed(2)+'%'}).join(' · ')+'</div>'+
         (p.list_no1&&p.list_no1!==p.symbol?'<div class="dim" style="font-size:11.5px;margin-top:3px">The list showed '+esc(p.list_no1)+' first, left out: move over 20%.</div>':'')+
         ((p.odd||[]).length?'<div class="dim" style="font-size:11.5px;margin-top:3px">Left out (move over 20%, likely a split, bonus or wrong close): '+p.odd.map(esc).join(', ')+'</div>':'')+'</div>';
-      h+='<div><span class="mut">9:15 first 1-min candle</span><br>'+(f?'O '+px(f.open)+' · H <b>'+px(f.high)+'</b> · L '+px(f.low)+' · C '+px(f.close)+' <span class="'+(f.red?'neg':'pos')+'">'+(f.red?'red':'green')+'</span>':'<span class="dim">Waiting for the candle from Dhan</span>')+'</div>';
+      h+='<div><span class="mut">9:15 first 1-min candle</span><br>'+(f?'O '+px(f.open)+' · H <b>'+px(f.high)+'</b> · L '+px(f.low)+' · C '+px(f.close)+' <span class="'+(f.red?'neg':f.flat?'mut':'pos')+'">'+(f.red?'red':f.flat?'flat (close = open), not red':'green')+'</span>':'<span class="dim">Waiting for the candle from Dhan</span>')+'</div>';
       h+='<div><span class="mut">Signal</span><br>'+(s?'<b class="neg">'+esc(s.why)+'</b>':j.note?'<span class="dim">'+esc(j.note)+'</span>':f?'<span class="dim">Not yet: watching for a 1-min close under the 9:15 '+esc(rule.below)+' ('+px(rule.below==='low'?f.low:f.open)+') until '+until+'</span>':'<span class="dim">–</span>')+'</div>';
       h+='</div>';
       var k=o?o.strike:(lv&&lv.strike), exp=o?o.expiry:(lv&&lv.expiry);
