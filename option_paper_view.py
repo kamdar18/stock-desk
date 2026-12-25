@@ -204,8 +204,8 @@ def compare_html(main_path: Path = BP.LEDGER, rvol_path: Path = BP.RVOL_LEDGER, 
 SINCE = "2026-12-17"   # Hardik, 18 Dec 2026: the three tests side by side from the day all three ran (RVOL 2x and
                        # sector top 3 both live from the 17 Dec open). Only this line counts from here; no trade is
                        # dropped from any ledger, and every other figure on the tabs stays all-time.
-TESTS = (("main", BP.LEDGER, "current rule"), ("rvol", BP.RVOL_LEDGER, f"day RVOL {round(BP.RVOL_MIN, 1)}x test"),
-         ("sector", BP.SECTOR_LEDGER, f"sector top {BP.SECTOR_TOP} test"))
+TESTS = (("main", BP.LEDGER, "current rule"), ("rvol", BP.RVOL_LEDGER, f"day RVOL {round(BP.RVOL_MIN, 1)}x test"))
+# Hardik, 25 Dec 2026: the sector top 3 test was stopped, so the line shows the two tests that still run.
 
 
 def compare_all(ledgers: dict, since: str = SINCE) -> dict:
@@ -226,7 +226,7 @@ COMPARE_ALL = """<div class="why mut" id="since-{{ c.from }}" style="margin:4px 
 
 
 def compare_all_html(paths: dict | None = None, inr=str, since: str = SINCE, links: dict | None = None) -> str:
-    """The since-17-Dec line for all three tests. `paths` is {name: ledger file} (default: the three ledgers);
+    """The since-17-Dec line for the running tests. `paths` is {name: ledger file} (default: TESTS' ledgers);
     `links` is {name: href} for the names that should link to their ledger."""
     paths = paths or {name: path for name, path, _ in TESTS}
     labels = {name: label for name, _, label in TESTS}
