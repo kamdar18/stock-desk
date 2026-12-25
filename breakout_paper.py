@@ -36,13 +36,15 @@ breakout candle, the stock's sector is among the 3 sectors with the biggest aver
 A sector's move is the plain average of its Nifty 500 stocks (sector as in nifty500.csv, 5+ stocks with that
 candle in) of close / the day's 9:15 open - 1. A breakout outside the top 3 is not a signal, so the 2 a day go to
 the next breakouts that pass. The other ledgers are not changed by it, and none reads another.
+Stopped 25 Dec 2026 (Hardik: 7 trades since 17 Dec, -Rs 10,103, PF 0.36): the minute check no longer runs it
+and the website no longer shows it. Its ledger file is kept as it is; `show sector` still prints it.
 
     python breakout_paper.py          # one check (cron every minute, 9:15-15:30 Mon-Fri)
     python breakout_paper.py --force  # one check even outside market hours
     python breakout_paper.py show     # the ledger on screen (show rvol: the day RVOL 2x ledger)
     python breakout_paper.py sell KEY # paper-sell one open trade now at the bid (KEY from trade_key)
     python breakout_paper.py sell KEY rvol  # the same in the day RVOL 2x ledger
-    python breakout_paper.py show sector    # the sector top 3 ledger (sell KEY sector to paper-sell there)
+    python breakout_paper.py show sector    # the stopped sector top 3 ledger (history only)
 """
 from __future__ import annotations
 
@@ -67,8 +69,8 @@ RVOL_MIN = 2.0                                                 # its day RVOL le
 SECTOR_LEDGER = HERE / "reports" / "breakout_paper_sector.json"   # the sector top 3 test, beside the rule above
 SECTOR_TOP = 3                                                 # its sector must be among the top this many
 SECTOR_MIN = 5                                                 # stocks with the candle in, for a sector's move
-LEDGERS = {"main": (LEDGER, 0.0), "rvol": (RVOL_LEDGER, RVOL_MIN),   # name: (ledger file, day RVOL level)
-           "sector": (SECTOR_LEDGER, 0.0)}
+LEDGERS = {"main": (LEDGER, 0.0), "rvol": (RVOL_LEDGER, RVOL_MIN)}   # name: (ledger file, day RVOL level)
+STOPPED = {"sector": (SECTOR_LEDGER, 0.0)}   # Hardik, 25 Dec 2026: sector top 3 test stopped; file kept, show only
 SECTOR_TESTS = {"sector": SECTOR_TOP}                          # ledger name: top sectors its signals need
 UNIV_FILE = HERE / "nifty500.csv"                              # Symbol -> Industry (the sector), as the backtests
 SNAP_FILE = HERE / "reports" / "stock_list_snaps.json"      # {"ids": {security id: symbol}} of the Nifty 500
@@ -616,7 +618,7 @@ def show(led: dict, name: str = "main") -> None:
               f"(gap {t['spread_pct']}%) -> {out}")
     for x in led["skipped"][-5:]:
         print(f"    skipped {x['date']} {x['symbol']}: {x['why']}" + (f" ({x['spread_pct']}%)" if "spread_pct" in x else ""))
-    print(f"  Ledger: {LEDGERS.get(name, LEDGERS['main'])[0]}")
+    print(f"  Ledger: {(LEDGERS | STOPPED).get(name, LEDGERS['main'])[0]}")
 
 
 def market_open(now: datetime) -> bool:
@@ -626,8 +628,9 @@ def market_open(now: datetime) -> bool:
 def main(argv: list) -> None:
     os.chdir(HERE)
     if argv[:1] == ["show"]:
-        name = argv[1] if len(argv) > 1 and argv[1] in LEDGERS else "main"
-        show(load_ledger(LEDGERS[name][0]), name)
+        every = LEDGERS | STOPPED            # a stopped test's ledger can still be read
+        name = argv[1] if len(argv) > 1 and argv[1] in every else "main"
+        show(load_ledger(every[name][0]), name)
         return
     if argv[:1] == ["sell"] and len(argv) > 1:
         name = argv[2] if len(argv) > 2 and argv[2] in LEDGERS else "main"

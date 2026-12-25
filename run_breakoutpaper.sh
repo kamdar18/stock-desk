@@ -1,7 +1,7 @@
 #!/bin/bash
 # Option breakout paper trading: fakt kagal par, koi order nahi. Cron bajar vakhte dar minute chalave.
 # Breakout v2 signal par ATM CE ask par (expiry 7 divas ma hoy to aavta mahina no); intraday: 20% target / stock SL / 3:15 / website no Sell button, bid par.
-# Ledger jovo:  /opt/stockdesk/run_breakoutpaper.sh show   (day RVOL 2x test: show rvol, sector top 3 test: show sector, short paper test: show short)
+# Ledger jovo:  /opt/stockdesk/run_breakoutpaper.sh show   (day RVOL 2x test: show rvol, sector top 3 test (bandh, 25 Dec): show sector, short paper test: show short)
 # Pachhi short paper test (short_paper.py, equity intraday short, fakt kagal par) pan e j minute ma, alag log ma.
 cd "$(dirname "$0")"
 mkdir -p logs

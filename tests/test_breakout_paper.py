@@ -457,7 +457,12 @@ def test_run_all_gives_the_sector_ledger_its_check(tmp_path):
     m, s = BP.load_ledger(tmp_path / "m.json"), BP.load_ledger(tmp_path / "s.json")
     assert [x["symbol"] for x in m["skipped"]] == ["AAA"] and "low_sector" not in m["day"]   # AAA late in main
     assert [t["symbol"] for t in s["trades"]] == ["BBB"] and list(s["day"]["low_sector"]) == ["AAA"]
-    assert BP.LEDGERS["sector"][0].name == "breakout_paper_sector.json" and BP.SECTOR_TESTS == {"sector": 3}
+    assert BP.SECTOR_TESTS == {"sector": 3}
+
+
+def test_sector_test_is_stopped_but_its_ledger_file_is_kept():
+    assert list(BP.LEDGERS) == ["main", "rvol"]                        # the minute check runs only these two
+    assert BP.STOPPED["sector"][0].name == "breakout_paper_sector.json"    # history kept, show sector reads it
 
 
 def test_sectors_read_from_the_nifty_500_file(tmp_path, monkeypatch):

@@ -327,13 +327,13 @@ def swing_paper():
 
 
 def since_line(links):
-    """The three tests side by side since 17 Dec (closed trades, after charges), for the top of the Option paper
-    and Sector top 3 tabs. Read only; if a ledger cannot be read, the line is left out and the tab still shows."""
+    """The current rule and the day RVOL 2x test side by side since 17 Dec (closed trades, after charges), for the
+    top of the Option paper tab. Read only; if a ledger cannot be read, the line is left out and the tab still shows.
+    (Hardik, 25 Dec 2026: the sector top 3 test and its tab were stopped; its ledger file is kept, not shown.)"""
     try:
         import option_paper_view as OPV
         r = APP_DIR / "reports"
-        paths = {"main": r / "breakout_paper.json", "rvol": r / "breakout_paper_rvol.json",
-                 "sector": r / "breakout_paper_sector.json"}
+        paths = {"main": r / "breakout_paper.json", "rvol": r / "breakout_paper_rvol.json"}
         return OPV.compare_all_html(paths, inr=inr, links=links)
     except Exception:  # noqa: BLE001
         return ""
@@ -353,25 +353,11 @@ def option_paper_html(running=False, msg=None):
         return main
     try:                                     # the day RVOL 2x test ledger, below the current rule's
         rpath = APP_DIR / "reports" / "breakout_paper_rvol.json"
-        cmp = since_line({"sector": "#optsector"})
+        cmp = since_line({})
         return cmp + main + OPV.html(rpath, inr=inr, ledger="rvol")
     except Exception as ex:  # noqa: BLE001
         from html import escape
         return main + f'<div class="empty">Day RVOL test ledger could not be read: {escape(str(ex)[:120])}</div>'
-
-
-def option_sector_html(msg=None):
-    """The Sector top 3 paper tab: the sector test ledger, with the current rule beside it since the test began.
-    Read only. A broken or missing ledger never breaks the rest of the page."""
-    try:
-        import option_paper_view as OPV
-        text, ok = msg or ("", True)
-        spath = APP_DIR / "reports" / "breakout_paper_sector.json"
-        cmp = since_line({"main": "#optpaper", "rvol": "#optpaper"})
-        return cmp + OPV.html(spath, inr=inr, ledger="sector", msg=text, msg_ok=ok)
-    except Exception as ex:  # noqa: BLE001
-        from html import escape
-        return f'<div class="empty">Sector top 3 test ledger could not be read: {escape(str(ex)[:120])}</div>'
 
 
 def short_paper_html():
@@ -862,7 +848,7 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#dash" data-t="dash">Dashboard</a><a href="#firstmin" data-t="firstmin">1min</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#optsector" data-t="optsector">Sector top 3 paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
+<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#dash" data-t="dash">Dashboard</a><a href="#firstmin" data-t="firstmin">1min</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -1033,10 +1019,6 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 
 <div class="tab" id="tab-optpaper">
 {{ opaper|safe }}
-</div>
-
-<div class="tab" id="tab-optsector">
-{{ osector|safe }}
 </div>
 
 <div class="tab" id="tab-shortpaper">
@@ -2013,7 +1995,6 @@ def home():
     why_sym = "".join(ch for ch in request.args.get("why", "").upper() if ch.isalnum() or ch in "&-")[:20]
     brk_today = [e for e in stocks.values() if (e.get("breakout") or {}).get("status") == "PASS"][:20]
     opmsg = session.pop("opmsg", None)
-    osmsg = session.pop("osmsg", None)
     return render_template_string(PAGE, css=BASE_CSS, rep=load_report(), paper=paper, psum=psum, acct=acct, busy=running(),
                                   sw=load_swing(), sp=swing_paper(), hold_days=int(R.HOLD_DAYS),
                                   max_opts=int(R.MAX_OPEN_OPTIONS), ivs=_list_puts("ivs"), bt=load_backtest(), wk=load_json("weekly_latest.json"),
@@ -2024,7 +2005,7 @@ def home():
                                   guard=load_json("paper_guard.json"), setup=R.SETUP, allx=allx, why_sym=why_sym,
                                   why=stocks.get(why_sym) if why_sym else None, brk_today=brk_today,
                                   opt_next=R.paper_settings()["opt_next_month"], opt_changed=R.paper_settings()["changed_at"], next_days=R.OPT_NEXT_MONTH_DAYS,
-                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), osector=option_sector_html(msg=osmsg), shortpaper=short_paper_html(), orunning=option_paper_html(running=True, msg=opmsg))
+                                  base_days=int(R.OPT_MIN_DAYS), xc=expiry_compare(), opaper=option_paper_html(msg=opmsg), shortpaper=short_paper_html(), orunning=option_paper_html(running=True, msg=opmsg))
 
 
 @app.post("/rules/use")
@@ -2059,11 +2040,11 @@ def paper_opt_sell():
     import breakout_paper as BP
     key = request.form.get("key", "")[:120]
     name = request.form.get("ledger")
-    name = name if name in ("rvol", "sector") else "main"
-    back = "/#paper" if request.form.get("back") == "paper" else "/#optsector" if name == "sector" else "/#optpaper"
-    msg_key = "osmsg" if name == "sector" else "opmsg"          # shown in the tab the Sell was pressed in
-    files = {"main": "breakout_paper.json", "rvol": "breakout_paper_rvol.json", "sector": "breakout_paper_sector.json"}
-    tag = {"main": ")", "rvol": ", day RVOL test)", "sector": ", sector top 3 test)"}
+    name = name if name == "rvol" else "main"
+    back = "/#paper" if request.form.get("back") == "paper" else "/#optpaper"
+    msg_key = "opmsg"
+    files = {"main": "breakout_paper.json", "rvol": "breakout_paper_rvol.json"}
+    tag = {"main": ")", "rvol": ", day RVOL test)"}
     try:
         t = BP.sell_now(key, APP_DIR / "reports" / files[name])
         session[msg_key] = (f"Paper sold {t['symbol']} {t['strike']:g} CE at bid {inr(t['exit_bid'])} · "
