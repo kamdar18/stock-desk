@@ -1247,6 +1247,11 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 </main>
 <footer><div class="wrap">Equity swing: Nifty 200 · 20 EMA pullback · ₹1,000 risk · target 2× · 15 days. G2: Nifty 100 reversal · 1:2 · 40 days. Analysis and paper trading only — this site places no orders. Not investment advice. Never trade without a stop loss.</div></footer>
 <script>
+// each part of the page has its own <script>, so an error in one part can't stop the others; the last error is kept
+// here so a tab that can't fill in can say why
+window.sdErr='';window.addEventListener('error',function(e){window.sdErr=String((e&&e.message)||e||'').slice(0,160)});
+</script>
+<script>
 (function(){
   var cells=[].slice.call(document.querySelectorAll('.live'));
   var fcells=[].slice.call(document.querySelectorAll('.livef')).filter(function(c){return /^[0-9]+$/.test(c.dataset.fid||'')});
@@ -1316,6 +1321,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   load();
   document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
 })();
+</script>
+<script>
 (function(){
   var tab=document.getElementById('tab-replay'); if(!tab)return;
   var st={group:'All',ref:'prev',sort:'chg',desc:true}, data=null, timer=null;
@@ -1380,6 +1387,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   function opened(){if(location.hash==='#replay'){fetch('/api/replay',{credentials:'same-origin'}).then(function(r){return r.json()}).then(got).catch(function(){})}}
   window.addEventListener('hashchange',opened); setTimeout(opened,50);
 })();
+</script>
+<script>
 (function(){
   var tabs=[].slice.call(document.querySelectorAll('#tabs a'));
   function show(){
@@ -1389,6 +1398,8 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   }
   window.addEventListener('hashchange',show); show();
 })();
+</script>
+<script>
 (function(){
   var shown={{ (rep.time if rep else '')|tojson }}, busy={{ 'true' if busy else 'false' }}, slt={{ (slt.time if slt else '')|tojson }};
   function poll(){
@@ -1401,8 +1412,11 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
   }
   setTimeout(poll, busy?20000:120000);
 })();
+</script>
+<script>
 document.querySelectorAll('.hist').forEach(function(h){
   var inp=h.querySelector('.histdate'), all=h.querySelector('.histall'), info=h.querySelector('.histinfo');
+  if(!inp||!all||!info)return;      // a history list without the date filter (Short paper tab): nothing to wire
   var rows=[].slice.call(h.querySelectorAll('tr[data-d]'));
   function apply(){
     var d=inp.value, n=0;
@@ -1411,10 +1425,14 @@ document.querySelectorAll('.hist').forEach(function(h){
   }
   inp.addEventListener('change',apply); all.addEventListener('click',function(){inp.value='';apply()}); apply();
 });
+</script>
+<script>
 document.querySelectorAll('.tbl table').forEach(function(t){
   var h=[].map.call(t.querySelectorAll('thead th'),function(x){return x.textContent});
   t.querySelectorAll('tbody tr').forEach(function(r){[].forEach.call(r.children,function(c,i){c.setAttribute('data-l',h[i]||'')})});
 });
+</script>
+<script>
 (function(){
   var tab=document.getElementById('tab-stocks'); if(!tab)return;
   var st={group:'All',ref:'prev',top:false,fno:false,view:'cols',sort:'chg',desc:true}, timer=null, body=document.getElementById('slBody'), sel=document.getElementById('slGroup'), openSym={}, last=null;
@@ -1475,6 +1493,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     if(st.fno&&!j.fno)h+='<div class="why mut" style="margin:0 0 8px">F&amp;O only: the F&amp;O list is not on the server yet (it comes with the daily scan), so every stock is shown.</div>';
     h+='<div class="slbreadth"><i style="width:'+(j.breadth||0)+'%"></i></div>';
     if(cl)h+='<div class="why mut" style="margin:0 0 8px">Market closed: showing the close of '+esc(j.date)+'. Live prices start again at 9:15 on the next market day.</div>';
+    else if(!j.open)h+='<div class="why mut" style="margin:0 0 8px">Market closed: last session, prices of '+esc(j.date)+' at '+esc((j.time||'').slice(11,16))+'. Live prices start again at 9:15 on the next market day.</div>';
     h+='<div class="slspot">'+mover(j.up15,'Fastest up (15 min)',cl)+mover(j.down15,'Fastest down (15 min)',cl)+'</div>';
     if(j.sectors.length){h+='<div class="mut" style="font-size:12px">Sectors by buying (median move · up/down). Tap one to open it.</div><div class="slsecs">'+
       j.sectors.map(function(s){return '<button type="button" class="chip '+(s.median>0?'ok':s.median<0?'no':'')+'" data-g="'+esc(s.name)+'">'+esc(s.name)+' '+sg(s.median)+' · '+s.adv+'/'+s.dec+'</button>'}).join('')+'</div>'}
@@ -1494,10 +1513,13 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
   function load(){
     if(!tab.classList.contains('on')||document.hidden){later(60000);return}
-    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top&&st.view!=='table'?5:0)+'&fno='+(st.fno?1:0)+'&view='+st.view,{credentials:'same-origin'}).then(function(r){
-      if(r.status===401)throw 'auth';return r.json()}).then(function(j){paint(j);later(j.open?60000:300000)}).catch(function(e){
+    var ac=window.AbortController?new AbortController():null, slow=setTimeout(function(){if(ac)ac.abort()},45000);
+    fetch('/api/stocklist?group='+encodeURIComponent(st.group)+'&ref='+st.ref+'&top='+(st.top&&st.view!=='table'?5:0)+'&fno='+(st.fno?1:0)+'&view='+st.view,{credentials:'same-origin',signal:ac?ac.signal:undefined}).then(function(r){
+      if(r.status===401)throw 'auth';if(!r.ok)throw 'server answered '+r.status;return r.json()}).then(function(j){clearTimeout(slow);paint(j);later(j.open?60000:300000)}).catch(function(e){
+      clearTimeout(slow);
       if(e==='auth'){body.innerHTML='<div class="empty">Signed out. Reload the page.</div>';return}
-      body.innerHTML='<div class="empty">Could not load the stock list. Trying again.</div>';later(30000)});
+      var why=e&&e.name==='AbortError'?'the server took over 45 seconds':String((e&&e.message)||e||'').slice(0,160);
+      body.innerHTML='<div class="empty">Could not load the stock list ('+esc(why)+'). Trying again in 30 seconds.</div>';later(30000)});
   }
   sel.onchange=function(){st.group=sel.value;keep();load()};
   [].forEach.call(document.querySelectorAll('#slRef button'),function(b){b.onclick=function(){st.ref=b.dataset.ref;keep();load()}});
@@ -1507,7 +1529,11 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   window.addEventListener('hashchange',function(){if(location.hash==='#stocks')load()});
   document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});
   setTimeout(load,50);
+  setTimeout(function(){if(/Loading/.test(body.textContent)&&tab.classList.contains('on'))   // still empty: say what is known
+    body.innerHTML='<div class="empty">The stock list is still loading'+(window.sdErr?' (page error: '+esc(window.sdErr)+')':'')+'. It tries again by itself; reloading the page also helps.</div>'},60000);
 })();
+</script>
+<script>
 (function(){
   var tab=document.getElementById('tab-firstmin'); if(!tab)return;
   var body=document.getElementById('fmBody'), box=document.getElementById('fmBox'), msg=document.getElementById('fmMsg'), hist=document.getElementById('fmHist'), tm=document.getElementById('fmTime');
@@ -1605,6 +1631,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   document.addEventListener('visibilitychange',function(){if(!document.hidden&&tab.classList.contains('on'))load()});
   if(location.hash==='#firstmin')setTimeout(load,50);
 })();
+</script>
+<script>
 (function(){
   var tab=document.getElementById('tab-dash'); if(!tab)return;
   var futEl=document.getElementById('dbFut'), side=document.getElementById('dbSide'), cardsEl=document.getElementById('dbCards'), flow=document.getElementById('dbFlow'), main=document.getElementById('dbMain');
@@ -1888,6 +1916,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
   [].forEach.call(document.querySelectorAll('#dbMode button'),function(b){b.onclick=function(){cv.mode=b.dataset.m;[].forEach.call(document.querySelectorAll('#dbMode button'),function(x){x.classList.toggle('on',x===b)});getChart(false)}});
   [].forEach.call(document.querySelectorAll('#dbLayers button'),function(b){b.onclick=function(){var k=b.dataset.k;cv.layers[k]=!cv.layers[k];b.classList.toggle('on',cv.layers[k]);if(k==='vwap')draw();else sched()}});
 })();
+</script>
+<script>
 (function(){
   var tab=document.getElementById('tab-chart'); if(!tab)return;
   var st={src:'intraday',sym:''}, chart=null, series=null, lines=[], data=null, libLoading=false;

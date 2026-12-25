@@ -28,3 +28,14 @@ def test_page_script_parses(tmp_path):
         f.write_text(js, encoding="utf-8")
         r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr[-800:]
+
+
+def test_each_page_part_has_its_own_script():
+    """An error in one part (24 Dec: the Short paper history had no date filter) must not stop the tabs after it:
+    the Stock list then stayed on Loading for good."""
+    scripts = list(page_scripts())
+    assert len(scripts) >= 9
+    assert sum("document.getElementById('tab-" in s for s in scripts) == sum(
+        s.count("document.getElementById('tab-") for s in scripts)          # never two tabs in one script
+    hist = next(s for s in scripts if "querySelectorAll('.hist')" in s)
+    assert "if(!inp||!all||!info)return" in hist
