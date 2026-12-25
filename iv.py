@@ -12,7 +12,8 @@ the API has no IV Rank / IV Percentile / IV history endpoint. So:
      have IV for all of them every minute. Dhan's own chain IV is shown beside it where a chain is read anyway.
   ATM IV of a stock: the middle of its ATM call's and ATM put's IV (nearest expiry, strike nearest the price).
   IV history: each F&O stock's ATM IV is saved once a day, its last value from SAVE_FROM (15:00) to the close
-     (first_min.py does it in its minute check), into reports/iv_history.json. Nothing older is made up.
+     (first_min.py does it in its minute check), into reports/iv_history.json; not on the ATM option's own expiry
+     day (IV in its last hours means little). Older days only from Dhan's old option data (iv_fill.py).
   IV Rank (IVR) = where today's ATM IV sits between the lowest and highest saved day: 0 = lowest, 100 = highest.
   IV Percentile (IVP) = % of saved days whose ATM IV was under today's.
      Both only from MIN_DAYS saved days on; until then the screen says "IV history: N din".
