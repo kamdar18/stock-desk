@@ -560,7 +560,7 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
                       "spot": q["spot"], "expiry": st.get("expiry"), "sec_id": q["sec_id"],
                       "iv": IV.option_iv(q["price"], q["spot"] or spot, q["strike"], st.get("expiry"), "PE", now),
                       "iv_dhan": q.get("iv_dhan")}
-        if o and o.get("entry"):
+        if o and o.get("entry") and not done:      # once the target or an SL was hit the trade is closed: no live P&L
             st["live"]["pnl"] = round((q["price"] - o["entry"]) * o["lot"])
         ticks = [t for t in (st.get("ticks") or []) if len(t) < 3 or t[2] == q["strike"]]
         st["ticks"] = ticks + [[hm, q["price"], q["strike"]]]
@@ -586,6 +586,8 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         if ex:
             ex["pnl"] = round((ex["price"] - o["entry"]) * o["lot"])
             st["result"] = ex
+            if st.get("live"):
+                st["live"].pop("pnl", None)
             say(f"  {p['symbol']} {o['strike']:g} PE {ex['status']} at {ex['time']}: {ex['price']}, P&L {ex['pnl']:,}")
     return st
 

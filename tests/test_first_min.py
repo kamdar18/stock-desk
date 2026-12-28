@@ -125,6 +125,11 @@ def test_check_full_day():
     stock += [["09:18", 2490, 2499, 2485, 2491], ["09:19", 2491, 2492, 2480, 2482]]
     st = run(st, datetime(2026, 12, 23, 9, 20, 2), api, stock, opt)
     assert st["result"] == {"status": "TARGET", "time": "09:19", "price": 39.7, "pnl": 1000}
+    assert "pnl" not in st["live"]                       # closed: no live P&L beside the result
+    # 28 Dec BANKINDIA: target hit, then the put fell far; the result stays and no live P&L comes back
+    api.bid, api.ask, api.ltp = 4.1, 4.2, 4.15
+    st = run(st, datetime(2026, 12, 23, 11, 34, 2), api, stock, opt + [["09:20", 40, 40, 5, 5]])
+    assert st["result"]["pnl"] == 1000 and "pnl" not in st["live"] and st["live"]["price"] == 4.15
     nxt = FM.new_day(st, "2026-12-24")
     assert nxt["pick"] is None and nxt["history"][-1]["symbol"] == "SRF" and nxt["history"][-1]["pnl"] == 1000
 
