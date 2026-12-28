@@ -429,7 +429,8 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
         st["puts_time"] = hm
         st["ivs"] = iv_board(st["puts"], st["calls"], today, hist, hvs)
         if hist is not None and now.time() >= IV.SAVE_FROM:          # today's closing ATM IV, for IV Rank later
-            IV.record(hist, today, {s: v["iv"] for s, v in st["ivs"].items()})
+            exp = {s: (r or [None, None])[1] for s, r in {**st["calls"], **st["puts"]}.items()}
+            IV.record(hist, today, {s: v["iv"] for s, v in st["ivs"].items() if (exp.get(s) or "") > today})
             st["iv_saved"] = hm
 
     if now.time() < PICK_AT:
