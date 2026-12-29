@@ -848,7 +848,11 @@ footer{border-top:1px solid var(--line);padding:18px 0;color:var(--dim);font-siz
 <div class="mstamp mut" style="display:none;font-size:12px;margin-bottom:10px">{% if rep %}Last scan {{ rep.time }} · data {{ rep.data_date }}{% else %}No scan yet{% endif %}</div>
 <div class="notice" id="busyNote" {% if not busy %}style="display:none"{% endif %}><span class="spin"></span>Scan or test in progress (a scan takes 5–8 minutes). The page refreshes by itself when it is done.</div>
 <div class="notice ready" id="readyNote" style="display:none">New scan results are ready. <button class="btn primary" onclick="location.reload()" style="margin-left:auto">Show results</button></div>
-<nav class="tabs" id="tabs"><a href="#swing" data-t="swing">Equity swing</a><a href="#stocks" data-t="stocks">Stock list</a><a href="#dash" data-t="dash">Dashboard</a><a href="#firstmin" data-t="firstmin">1min</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a></nav>
+{# Hardik, 29 Dec 2026: only Stock list and 1min are shown. The other tabs' code stays; to bring one back, move its
+   link out of the comment below. Their background jobs (cron) keep running as before. #}
+<nav class="tabs" id="tabs"><a href="#stocks" data-t="stocks">Stock list</a><a href="#firstmin" data-t="firstmin">1min</a>
+<!-- hidden tabs: <a href="#swing" data-t="swing">Equity swing</a><a href="#dash" data-t="dash">Dashboard</a><a href="#options" data-t="options">Equity options</a><a href="#paper" data-t="paper">Paper trading</a><a href="#optpaper" data-t="optpaper">Option paper</a><a href="#shortpaper" data-t="shortpaper">Short paper</a><a href="#backtest" data-t="backtest">Backtest</a><a href="#chart" data-t="chart">Chart</a><a href="#g2" data-t="g2">G2 reversal</a><a href="#replay" data-t="replay">Replay</a> -->
+</nav>
 
 <div class="tab" id="tab-swing">
 {% if sw %}
@@ -1374,7 +1378,8 @@ window.sdErr='';window.addEventListener('error',function(e){window.sdErr=String(
 (function(){
   var tabs=[].slice.call(document.querySelectorAll('#tabs a'));
   function show(){
-    var t=(location.hash||'#swing').slice(1); if(!document.getElementById('tab-'+t))t='swing';
+    var t=(location.hash||'#stocks').slice(1);          // Stock list opens first
+    if(!tabs.some(function(a){return a.dataset.t===t}))t='stocks';   // a hidden tab (old link or bookmark) opens Stock list
     tabs.forEach(function(a){a.classList.toggle('on',a.dataset.t===t)});
     document.querySelectorAll('.tab').forEach(function(d){d.classList.toggle('on',d.id==='tab-'+t)});
   }
