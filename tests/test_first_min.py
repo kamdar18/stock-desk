@@ -413,3 +413,19 @@ def test_nifty_fut_filter_line_and_earlier_days():
     s = FM.summary_of(st)
     assert s["nifty_red"] is True and s["nifty_src"] == "fut"
     assert FM.nifty_first([["09:15", 10, 11, 9, 10]], 10)["pass"] is False      # flat is not red
+
+
+def test_1min_tab_shows_the_last_session_when_the_market_has_not_opened_today(monkeypatch):
+    import web
+    st = {"date": "2000-01-03", "pick": {"symbol": "CUPID"}, "result": {"status": "TARGET", "pnl": 1020},
+          "history": [{"date": "1999-12-31", "symbol": "KAYNES", "pnl": -405}]}
+    monkeypatch.setattr(web, "load_json", lambda n: dict(st) if n == "first_min.json" else None)
+    c = web.app.test_client()
+    with c.session_transaction() as s:
+        s["ok"] = True
+    j = c.get("/api/firstmin").get_json()
+    assert j["ready"] is False and j["last_session"] is True and j["pick"]["symbol"] == "CUPID"
+    assert j["history"][0]["symbol"] == "KAYNES"
+    st["pick"] = None                                       # a day without a pick: nothing old on the card
+    j = c.get("/api/firstmin").get_json()
+    assert j["last_session"] is False and j["result"] is None
