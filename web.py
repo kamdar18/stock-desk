@@ -1579,6 +1579,9 @@ document.querySelectorAll('.tbl table').forEach(function(t){
         (p.list_no1&&p.list_no1!==p.symbol?'<div class="dim" style="font-size:11.5px;margin-top:3px">The list showed '+esc(p.list_no1)+' first, left out: move over 20%.</div>':'')+
         ((p.odd||[]).length?'<div class="dim" style="font-size:11.5px;margin-top:3px">Left out (move over 20%, likely a split, bonus or wrong close): '+p.odd.map(esc).join(', ')+'</div>':'')+'</div>';
       h+='<div><span class="mut">9:15 first 1-min candle</span><br>'+(f?'O '+px(f.open)+' · H <b>'+px(f.high)+'</b> · L '+px(f.low)+' · C '+px(f.close)+' <span class="'+(f.red?'neg':f.flat?'mut':'pos')+'">'+(f.red?'red':f.flat?'flat (close = open), not red':'green')+'</span>':'<span class="dim">Waiting for the candle from Dhan</span>')+'</div>';
+      var nf=j.nifty;
+      h+='<div><span class="mut">Nifty fut'+(nf&&nf.expiry?' ('+esc(dmy(nf.expiry))+')':'')+' 9:15 candle · filter, display only</span><br>'+(nf?'O '+px(nf.open)+' · C '+px(nf.close)+' <span class="'+(nf.red?'neg':nf.flat?'mut':'pos')+'">'+(nf.red?'red':nf.flat?'flat':'green')+'</span>'+(nf.chg!=null?' · '+(nf.chg>0?'+':'')+nf.chg.toFixed(2)+'% vs prev close':'')+
+        '<div style="margin-top:3px"><b class="'+(nf.pass?'pos':'neg')+'">Filter: '+(nf.pass?'paas':'fail')+'</b> <span class="dim" style="font-size:11.5px">(paas = Nifty fut 9:15 candle red; the pick and the rule do not change)</span></div>':'<span class="dim">Waiting for the Nifty future’s 9:15 candle</span>')+'</div>';
       h+='<div><span class="mut">Signal</span><br>'+(s?'<b class="neg">'+esc(s.why)+'</b>':j.note?'<span class="dim">'+esc(j.note)+'</span>':f?'<span class="dim">Not yet: watching for a 1-min close under the 9:15 '+esc(rule.below)+' ('+px(rule.below==='low'?f.low:f.open)+') until '+until+'</span>':'<span class="dim">–</span>')+'</div>';
       h+='</div>';
       var k=o?o.strike:(lv&&lv.strike), exp=o?o.expiry:(lv&&lv.expiry);
@@ -1605,8 +1608,16 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     body.innerHTML=h;
     draw(j);
     var hs=j.history||[];
-    hist.innerHTML=hs.length?'<details class="hist" style="margin-top:6px"><summary>Earlier days ('+hs.length+')</summary><div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th>Signal</th><th>Put</th><th class="r">Entry</th><th>Result</th><th class="r">P&amp;L</th></tr></thead><tbody>'+
-      hs.map(function(x){return '<tr><td class="num mut">'+esc(x.date)+'</td><td><b>'+esc(x.symbol||'–')+'</b> '+(x.chg!=null?'<span class="neg">'+x.chg.toFixed(2)+'%</span>':'')+'</td><td>'+esc(x.signal||'none')+'</td><td>'+(x.strike!=null?esc(dmy(x.expiry))+' '+(+x.strike)+' PE':'–')+'</td><td class="r num">'+px(x.entry)+'</td><td>'+esc(x.status||'–')+(x.exit_time?' '+esc(x.exit_time):'')+'</td><td class="r num '+((x.pnl||0)>=0?'pos':'neg')+'">'+(x.pnl!=null?inr(x.pnl):'–')+'</td></tr>'}).join('')+'</tbody></table></div></details>':'';
+    hist.innerHTML=hs.length?'<details class="hist" style="margin-top:6px"><summary>Earlier days ('+hs.length+')</summary><div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th>Signal</th><th>Put</th><th class="r">Entry</th><th>Result</th><th class="r">P&amp;L</th><th>Nifty 9:15</th></tr></thead><tbody>'+
+      hs.map(function(x){return '<tr><td class="num mut">'+esc(x.date)+'</td><td><b>'+esc(x.symbol||'–')+'</b> '+(x.chg!=null?'<span class="neg">'+x.chg.toFixed(2)+'%</span>':'')+'</td><td>'+esc(x.signal||'none')+'</td><td>'+(x.strike!=null?esc(dmy(x.expiry))+' '+(+x.strike)+' PE':'–')+'</td><td class="r num">'+px(x.entry)+'</td><td>'+esc(x.status||'–')+(x.exit_time?' '+esc(x.exit_time):'')+'</td><td class="r num '+((x.pnl||0)>=0?'pos':'neg')+'">'+(x.pnl!=null?inr(x.pnl):'–')+'</td>'+
+        '<td>'+(x.nifty_red==null?'<span class="dim">–</span>':'<span class="'+(x.nifty_red?'neg':'pos')+'" title="'+(x.nifty_src==='index'?'Nifty 50 index 9:15 candle (the expired month’s future is not kept)':'Nifty future 9:15 candle')+'">'+(x.nifty_red?'red · paas':'not red · fail')+(x.nifty_src==='index'?'*':'')+'</span>')+'</td></tr>'}).join('')+'</tbody></table></div>'+nsum(hs)+'</details>':'';
+  }
+  function nsum(hs){
+    function sum(rows){var w=0,t=0;rows.forEach(function(x){t+=x.pnl;if(x.pnl>0)w++});return rows.length+' trade, '+w+' nafa ma, '+inr(t)}
+    var done=hs.filter(function(x){return x.pnl!=null}), known=done.filter(function(x){return x.nifty_red!=null});
+    if(!done.length)return '';
+    return '<p class="dim" style="font-size:12px;margin-top:6px">Filter vagar (badha divas): '+sum(done)+' · Filter sathe (Nifty 9:15 red): '+sum(known.filter(function(x){return x.nifty_red}))+
+      (known.length<done.length?' · '+(done.length-known.length)+' divas ma Nifty no data nathi':'')+'. Rule na paisa, 1 lot, charges pehla; * = Nifty 50 index candle. Thoda divas parthi kai nakki na thay.</p>';
   }
   function later(ms){clearTimeout(timer);timer=setTimeout(load,ms)}
   function load(){

@@ -387,3 +387,29 @@ def test_list_iv_board_and_history_from_1500():
     v = SL.build_view(snapfile(), None, lots=LOTS, puts=st["puts"], calls=st["calls"], ivs=st["ivs"])
     rows = {r["symbol"]: r for g in ("adv", "dec") for r in v[g]}
     assert rows["SRF"]["iv"]["iv"] == st["ivs"]["SRF"]["iv"]
+
+
+def test_nifty_fut_filter_line_and_earlier_days():
+    api = FakeApi()
+    st = FM.new_day(None, DAY)
+    st["history"] = [{"date": "2026-12-22", "symbol": "LUPIN", "pnl": -1000}]
+    stock = [["09:15", 2500, 2525, 2495, 2510]]
+    fut = [["09:15", 26000.0, 26010.0, 25950.0, 25960.0], ["09:16", 25960, 25970, 25940, 25950]]
+    idx = {date(2026, 12, 22): [["09:15", 25800, 25820, 25790, 25815]]}
+    st = FM.check(api, st, datetime(2026, 12, 23, 9, 16, 10), snapfile(), LOTS, {"SRF": {"2026-12-29": [(2500.0, "10")]}},
+                  say=lambda m: None, stock_candles=lambda sid: stock, opt_candles=lambda sid: [],
+                  nifty_fut={"id": "99", "expiry": "2027-01-27"}, nifty_candles=lambda sid: fut,
+                  index_candles=lambda d: idx.get(d, []))
+    n = st["nifty"]
+    assert n["red"] is True and n["pass"] is True and n["close"] == 25960.0 and n["expiry"] == "2027-01-27"
+    assert st["pick"]["symbol"] == "SRF"                       # the filter does not change the pick
+    assert "nifty_red" not in st["history"][0]                 # earlier days are filled after 9:31 only
+    st = FM.check(api, st, datetime(2026, 12, 23, 9, 32, 0), snapfile(), LOTS, {"SRF": {"2026-12-29": [(2500.0, "10")]}},
+                  say=lambda m: None, stock_candles=lambda sid: stock, opt_candles=lambda sid: [],
+                  nifty_fut={"id": "99", "expiry": "2027-01-27"}, nifty_candles=lambda sid: fut,
+                  index_candles=lambda d: idx.get(d, []))
+    h = st["history"][0]
+    assert h["nifty_red"] is False and h["nifty_src"] == "index" and h["nifty_tried"]
+    s = FM.summary_of(st)
+    assert s["nifty_red"] is True and s["nifty_src"] == "fut"
+    assert FM.nifty_first([["09:15", 10, 11, 9, 10]], 10)["pass"] is False      # flat is not red
