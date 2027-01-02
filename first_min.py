@@ -297,6 +297,18 @@ def atm_puts(table: dict, ltp: dict, today: str) -> dict:
     return out
 
 
+def nifty_first(candles: list, prev: float | None, expiry: str | None = None, src: str = "fut") -> dict | None:
+    """The Nifty 9:15 1-minute candle as the filter reads it (Hardik, 2 Jan: "Filter tarike"): pass when it closed
+    red (close under open). Display only: the pick and the rule do not change, so the chart log can be compared
+    with and without it."""
+    c = next((x for x in candles or [] if x[0] == "09:15"), None)
+    if not c:
+        return None
+    _, o, h, l, cl = c
+    return {"src": src, "expiry": expiry, "open": o, "high": h, "low": l, "close": cl, "prev": prev,
+            "chg": pct(cl, prev), "red": cl < o, "flat": cl == o, "pass": cl < o}
+
+
 def summary_of(st: dict) -> dict:
     """One line of the history: the day's pick, signal, put, levels and result."""
     p, o, r = st.get("pick") or {}, st.get("opt") or {}, st.get("result") or {}
@@ -304,7 +316,8 @@ def summary_of(st: dict) -> dict:
             "signal": (st.get("signal") or {}).get("candle"), "strike": o.get("strike"), "expiry": o.get("expiry"),
             "lot": o.get("lot"), "entry": o.get("entry"), "target": o.get("target"), "loss": o.get("loss"),
             "stock_sl": o.get("stock_sl"), "status": r.get("status") or (st.get("note") or None),
-            "exit_time": r.get("time"), "exit": r.get("price"), "pnl": r.get("pnl")}
+            "exit_time": r.get("time"), "exit": r.get("price"), "pnl": r.get("pnl"),
+            "nifty_red": (st.get("nifty") or {}).get("red"), "nifty_src": (st.get("nifty") or {}).get("src")}
 
 
 # ---------------------------------------------------------------- files
@@ -401,8 +414,11 @@ def fix_prev(prev: dict, closes: dict | None, gap: float = 0.03) -> dict:
 
 def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table: dict | None = None,
           say=print, stock_candles=None, opt_candles=None, closes: dict | None = None,
-          call_table: dict | None = None, hist: dict | None = None, hvs: dict | None = None) -> dict:
+          call_table: dict | None = None, hist: dict | None = None, hvs: dict | None = None,
+          nifty_fut: dict | None = None, nifty_candles=None, index_candles=None) -> dict:
     """One minute's work on today's state. api: a DhanData. stock_candles / opt_candles: fetchers (for tests).
+    nifty_fut: {"id", "expiry"} of the front-month Nifty future, for the 9:15 filter line (display only);
+    nifty_candles(sid) / index_candles(day): fetchers for it and for the Nifty 50 index of an earlier day.
     hist: the IV history (iv.py), updated in place from 15:00; hvs: {symbol: [HV20, HV60]} from the daily candles."""
     day = now.date()
     today = day.isoformat()
@@ -436,6 +452,38 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     if now.time() < PICK_AT:
         st["note"] = "the pick comes at 9:16, once the 9:15 candle has finished"
         return st
+
+    # Nifty future's 9:15 candle, once (the filter line; the pick and the rule stay as they are)
+    if nifty_fut and nifty_fut.get("id") and not (st.get("nifty") or {}).get("close") and (st.get("nifty_tries") or 0) < 10:
+        st["nifty_tries"] = (st.get("nifty_tries") or 0) + 1
+        try:
+            fc = (nifty_candles or (lambda sid: candles_1m(api, sid, "NSE_FNO", "FUTIDX", day)))(str(nifty_fut["id"]))
+            prev = None
+            try:
+                prev = (api.quotes(fno_ids=[str(nifty_fut["id"])]).get(("NSE_FNO", str(nifty_fut["id"]))) or {}).get("prev_close")
+            except Exception:
+                pass
+            nf = nifty_first(fc, prev, nifty_fut.get("expiry"))
+            if nf:
+                st["nifty"] = nf
+        except Exception as e:
+            say(f"  Nifty fut 1-min candles: {str(e)[:100]}")
+
+    # earlier days in the list without the filter: the Nifty 50 index's 9:15 candle of that day (the expired
+    # month's future is not kept), a few a minute, after the entry window
+    if hm >= "09:31":
+        todo = [h for h in st.get("history") or [] if h.get("nifty_red") is None and not h.get("nifty_tried")
+                and h.get("date")][:3]
+        for h in todo:
+            h["nifty_tried"] = True
+            try:
+                d = date.fromisoformat(h["date"])
+                ic = (index_candles or (lambda dd: candles_1m(api, "13", "IDX_I", "INDEX", dd)))(d)
+                nf = nifty_first(ic, None, None, "index")
+                h["nifty_red"], h["nifty_src"] = (nf["red"], "index") if nf else (None, None)
+            except Exception as e:
+                h["nifty_red"], h["nifty_src"] = None, None
+                say(f"  Nifty index {h['date']}: {str(e)[:80]}")
 
     # the pick, once
     if not st.get("pick"):
@@ -592,6 +640,15 @@ def check(api, st: dict, now: datetime, snapfile: dict | None, lots: dict, table
     return st
 
 
+def _nifty_fut(today: str) -> dict | None:
+    """The front-month Nifty future from the scrip list (the Dashboard's table), or None."""
+    try:
+        import dashboard as D
+        return (D.scrip_futures(today=today) or {}).get("NIFTY")
+    except Exception:
+        return None
+
+
 def market_open(now: datetime) -> bool:
     return now.weekday() < 5 and (9, 15) <= (now.hour, now.minute) <= (15, 30)
 
@@ -621,7 +678,8 @@ def main(argv: list) -> None:
     st = check(api, st, now, _load(SNAP_FILE), SL.fno_lots(), option_table(),
                call_table=option_table(cache=CALL_TABLE, kind="CE"),
                say=lambda m: print(f"{datetime.now():%H:%M:%S}{m}"),
-               closes=SL.yesterday_closes(streaks, now.date().isoformat()), hist=hist, hvs=streaks.get("hv"))
+               closes=SL.yesterday_closes(streaks, now.date().isoformat()), hist=hist, hvs=streaks.get("hv"),
+               nifty_fut=_nifty_fut(now.date().isoformat()))
     _save(STATE_FILE, st)
     if st.get("iv_saved") == now.strftime("%H:%M"):
         IV.save(hist)
