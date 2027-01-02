@@ -456,7 +456,9 @@ def api_firstmin():
     out["ivinfo"] = (st.get("ivs") or {}).get(sym) if sym else None
     out.update(today=today, ready=st.get("date") == today, open=market_open(),
                history=list(reversed(st.get("history") or []))[:30])
-    if not out["ready"]:
+    # before today's first check (a weekend, a holiday, before 9:15) the card shows the last session's pick
+    out["last_session"] = not out["ready"] and bool(st.get("pick")) and (st.get("date") or "") < today
+    if not out["ready"] and not out["last_session"]:
         for k in ("pick", "first", "signal", "opt", "live", "result", "candles", "opt_candles", "ticks", "note", "ivinfo"):
             out[k] = None
     return out
@@ -1570,7 +1572,8 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     var p=j.pick, f=j.first, s=j.signal, o=j.opt, lv=j.live, r=j.result, h='';
     var rule=j.rule||{until:570,below:'low'}, until=Math.floor(rule.until/60)+':'+('0'+rule.until%60).slice(-2);
     tm.textContent=lv&&lv.at?'Updated '+lv.at+(j.open?' · every minute':' · market closed'):'';
-    if(!j.ready||!p){
+    if(j.last_session&&p)h+='<div class="why" style="margin:0 0 10px"><b>Last session: '+esc(j.date)+'</b> (market closed or not open yet). Today’s pick comes at 9:16 on the next market day; earlier days are in the list below.</div>';
+    if((!j.ready&&!j.last_session)||!p){
       h='<div class="empty">'+(j.ready&&j.note?esc(j.note.charAt(0).toUpperCase()+j.note.slice(1))+'. ':'')+'The pick is the Stock list’s Declines No. 1 (F&amp;O only, from yesterday’s close) at 9:16 on a market day. No signal or entry after 9:30. This tab fills in by itself from 9:16.</div>';
     }else{
       h+='<div class="slspot" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">';
@@ -1608,7 +1611,7 @@ document.querySelectorAll('.tbl table').forEach(function(t){
     body.innerHTML=h;
     draw(j);
     var hs=j.history||[];
-    hist.innerHTML=hs.length?'<details class="hist" style="margin-top:6px"><summary>Earlier days ('+hs.length+')</summary><div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th>Signal</th><th>Put</th><th class="r">Entry</th><th>Result</th><th class="r">P&amp;L</th><th>Nifty 9:15</th></tr></thead><tbody>'+
+    hist.innerHTML=hs.length?'<details class="hist" open style="margin-top:6px"><summary>Earlier days ('+hs.length+')</summary><div class="tbl"><table><thead><tr><th>Date</th><th>Stock</th><th>Signal</th><th>Put</th><th class="r">Entry</th><th>Result</th><th class="r">P&amp;L</th><th>Nifty 9:15</th></tr></thead><tbody>'+
       hs.map(function(x){return '<tr><td class="num mut">'+esc(x.date)+'</td><td><b>'+esc(x.symbol||'–')+'</b> '+(x.chg!=null?'<span class="neg">'+x.chg.toFixed(2)+'%</span>':'')+'</td><td>'+esc(x.signal||'none')+'</td><td>'+(x.strike!=null?esc(dmy(x.expiry))+' '+(+x.strike)+' PE':'–')+'</td><td class="r num">'+px(x.entry)+'</td><td>'+esc(x.status||'–')+(x.exit_time?' '+esc(x.exit_time):'')+'</td><td class="r num '+((x.pnl||0)>=0?'pos':'neg')+'">'+(x.pnl!=null?inr(x.pnl):'–')+'</td>'+
         '<td>'+(x.nifty_red==null?'<span class="dim">–</span>':'<span class="'+(x.nifty_red?'neg':'pos')+'" title="'+(x.nifty_src==='index'?'Nifty 50 index 9:15 candle (the expired month’s future is not kept)':'Nifty future 9:15 candle')+'">'+(x.nifty_red?'red · paas':'not red · fail')+(x.nifty_src==='index'?'*':'')+'</span>')+'</td></tr>'}).join('')+'</tbody></table></div>'+nsum(hs)+'</details>':'';
   }
